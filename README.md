@@ -3,9 +3,38 @@
 Lightweight, zero-dependency local coding setup for running **`Inkling-2-Mini-pi-adapted`** (`metazero/Inkling-2-Mini-pi-adapted-GSQ-RCO-GGUF:IQ3_S`) via **`llama.cpp`** on a **24 GB Apple Silicon Mac** (tested on MacBook Pro M4 Pro, 24 GB unified memory, macOS).
 
 Includes:
-1. **Native macOS Menu Bar App (`InklingToggle.app`)** — one-click Start/Stop toggle for the local `llama-server` with live health indicator (`●` / `◐` / `○`), 64K / 32K context presets, and log viewer.
-2. **Tuned `pi` Harness Configuration** — 64K context with `q4_0` KV cache, `--no-mmproj`, `--no-reasoning-preserve`, and calibrated auto-compaction (**4/4 PASS** on the local coding suite at ~29.7 tok/s).
-3. **Reproducible Benchmarks (`benchmarks/`)** — automated coding evaluation scripts for the `pi` harness (`run_pi_eval.py`) and local agent experiments (`run_benchmark.py`).
+1. **One-Command macOS Installer (`install.sh`)** — checks/optionally installs Homebrew and Node.js 22, installs `llama-server` (`brew install llama.cpp`) and `pi` harness, builds and installs `InklingToggle.app` into `/Applications`, registers the local `llama-cpp` provider, and configures auto-compaction.
+2. **Native macOS Menu Bar App (`InklingToggle.app`)** — one-click Start/Stop toggle for the local `llama-server` with live health indicator (`●` / `◐` / `○`), 64K / 32K context presets, and log viewer.
+3. **Tuned `pi` Harness Configuration** — 64K context with `q4_0` KV cache, `--no-mmproj`, `--no-reasoning-preserve`, and calibrated auto-compaction (**4/4 PASS** on the local coding suite at ~29.7 tok/s).
+4. **Reproducible Benchmarks (`benchmarks/`)** — automated coding evaluation scripts for the `pi` harness (`run_pi_eval.py`) and local agent experiments (`run_benchmark.py`).
+
+---
+
+## Quick Install (macOS Apple Silicon)
+
+Prerequisites: **Homebrew** and **Node.js 22 (`npm`)** — both are checked in Step 1 of [`install.sh`](./install.sh) with optional auto-install prompts.
+
+```bash
+# Default 64K context + compaction preset
+./install.sh
+
+# Or 32K context preset (lower RAM usage)
+./install.sh --context 32k
+
+# Preview steps without modifying anything
+./install.sh --dry-run
+
+# Non-interactive (auto-approve optional brew / node@22 installs)
+./install.sh --yes
+```
+
+What [`install.sh`](./install.sh) does:
+1. Verifies/optionally installs **Homebrew** and **Node.js 22 (`brew install node@22`)**.
+2. Installs **`llama-server`** (`brew install llama.cpp`).
+3. Installs the **`pi` harness** (`npm install -g @earendil-works/pi-coding-agent`).
+4. Builds **`InklingToggle.app`**, installs it to `/Applications/InklingToggle.app`, and launches it.
+5. Registers the local `llama-cpp` (`inkling-2-mini-pi`) provider in `~/.pi/agent/models.json` (preserving any existing providers).
+6. Merges tuned `compaction` settings into `~/.pi/agent/settings.json` (preserving any existing packages/settings).
 
 ---
 
@@ -120,6 +149,7 @@ alias pi-local='pi --no-extensions --no-mcp --no-skills --model llama-cpp/inklin
 ```text
 inlink2-macos-toggle/
 ├── README.md
+├── install.sh                # Automated macOS installer (brew, llama-server, pi, app, config)
 ├── pyproject.toml
 ├── macos_menubar/
 │   ├── InklingToggle.swift   # Native Swift/AppKit menu bar toggle
