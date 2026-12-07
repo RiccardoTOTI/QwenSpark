@@ -4,10 +4,10 @@ cask "qwenspark" do
   version "2.0.0"
   sha256 "4941c706ca7f2a8dc7043e2ce9d4997295ba9d89e154024b077b080c833e990d"
 
-  url "https://github.com/RiccardoTOTI/local-llm-macos/releases/download/v#{version}/QwenSpark-#{version}-#{arch}.zip"
+  url "https://github.com/RiccardoTOTI/QwenSpark/releases/download/v#{version}/QwenSpark-#{version}-#{arch}.zip"
   name "QwenSpark"
   desc "macOS menu bar control center for Qwen4-35B-A3B on Apple Silicon via llama.cpp SSD streaming"
-  homepage "https://github.com/RiccardoTOTI/local-llm-macos"
+  homepage "https://github.com/RiccardoTOTI/QwenSpark"
 
   depends_on arch: :arm64
   depends_on macos: :ventura

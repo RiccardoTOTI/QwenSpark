@@ -19,11 +19,11 @@ Includes:
 ### Option A: Homebrew Cask (Pre-built binary, no Xcode required)
 
 ```bash
-brew tap riccardototi/local-llm https://github.com/RiccardoTOTI/local-llm-macos.git
-brew install --cask riccardototi/local-llm/qwenspark
+brew tap riccardototi/qwenspark https://github.com/RiccardoTOTI/QwenSpark.git
+brew install --cask riccardototi/qwenspark/qwenspark
 ```
 
-This installs `/Applications/QwenSpark.app`, `llama.cpp` (`llama-server`), and the `download-qwen4` CLI command. Future updates are a single `brew upgrade`. You can also download the `.dmg` or `.zip` directly from [GitHub Releases](https://github.com/RiccardoTOTI/local-llm-macos/releases).
+This installs `/Applications/QwenSpark.app`, `llama.cpp` (`llama-server`), and the `download-qwen4` CLI command. Future updates are a single `brew upgrade`. You can also download the `.dmg` or `.zip` directly from [GitHub Releases](https://github.com/RiccardoTOTI/QwenSpark/releases).
 
 ### Option B: From Source (`install.sh`)
 
@@ -208,7 +208,7 @@ alias pi-qwen4='pi --no-extensions --no-mcp --no-skills --model llama-cpp/qwen4-
 ## 5. Repository Structure
 
 ```text
-local-llm-macos/
+QwenSpark/
 ├── README.md
 ├── VERSION                       # Semantic Version source of truth (X.Y.Z)
 ├── install.sh                    # Automated macOS installer (brew, llama-server, pi, app, config)
