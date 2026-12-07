@@ -7,5 +7,4 @@ venv/
 dist/
 build/
 macos_menubar/LocalLLMToggle.app/
-macos_menubar/InklingToggle.app/
 *.jsonl
