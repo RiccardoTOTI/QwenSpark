@@ -102,16 +102,37 @@ run_cmd "${HF_CMD[@]}" "$REPO_ID" \
   "$NGRAM_REL" \
   --local-dir "$TARGET_DIR"
 
-# Verify both files are present before creating the compatibility symlink
+# Verify both files are present, non-truncated, and carry a valid GGUF header
+# before creating the compatibility symlink.
+verify_gguf() {
+  local file="$1" min_bytes="$2"
+  if [[ ! -f "$file" ]]; then
+    echo "Error: expected file missing after download: $file" >&2
+    return 1
+  fi
+  local size
+  size=$(stat -f%z "$file" 2>/dev/null || stat -c%s "$file" 2>/dev/null || echo 0)
+  if (( size < min_bytes )); then
+    echo "Error: $file looks truncated (${size} bytes, expected >= ${min_bytes}). Re-run the download." >&2
+    return 1
+  fi
+  local magic
+  magic=$(head -c 4 "$file")
+  if [[ "$magic" != "GGUF" ]]; then
+    echo "Error: $file is not a valid GGUF file (bad magic header). Re-run the download." >&2
+    return 1
+  fi
+  return 0
+}
+
 if [[ "$DRY_RUN" -eq 0 ]]; then
-  if [[ ! -f "$TARGET_DIR/$MODEL_FILE" ]]; then
-    echo "Error: expected model file missing after download: $TARGET_DIR/$MODEL_FILE" >&2
-    exit 1
-  fi
-  if [[ ! -f "$TARGET_DIR/$NGRAM_REL" ]]; then
-    echo "Error: expected n-gram shard missing after download: $TARGET_DIR/$NGRAM_REL" >&2
-    exit 1
-  fi
+  # Sanity floors: IQ3_XXS model ~14 GB, IQ3_S ~18 GB, BF16 n-gram ~41 GB, Q8_0 ~22 GB.
+  local_min=10_000_000_000
+  [[ "$QUANT" == "IQ3_S" ]] && local_min=13_000_000_000
+  ngram_min=15_000_000_000
+  [[ "$NGRAM" == "Q8_0" ]] && ngram_min=8_000_000_000
+  verify_gguf "$TARGET_DIR/$MODEL_FILE" "$local_min"
+  verify_gguf "$TARGET_DIR/$NGRAM_REL" "$ngram_min"
 fi
 
 # Optional compatibility symlink for llama.cpp invocations without explicit --ple

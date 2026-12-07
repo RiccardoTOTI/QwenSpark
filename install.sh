@@ -253,6 +253,14 @@ fi
 run_cmd rm -rf /Applications/LocalLLMToggle.app
 run_cmd cp -R "$SCRIPT_DIR/macos_menubar/LocalLLMToggle.app" /Applications/LocalLLMToggle.app
 
+# Ensure the copied app is not quarantined and keeps a valid (ad-hoc) signature,
+# so it can launch without Gatekeeper prompts or TCC issues.
+if [[ "$DRY_RUN" -eq 0 ]]; then
+  xattr -dr com.apple.quarantine /Applications/LocalLLMToggle.app 2>/dev/null || true
+  codesign --force --deep --sign - /Applications/LocalLLMToggle.app 2>/dev/null || \
+    echo "Warning: ad-hoc codesign failed; the app may need 'codesign --force -s -' manually."
+fi
+
 # Pre-configure menu bar app defaults to match installer flags
 if [[ "$DRY_RUN" -eq 0 ]]; then
   defaults write local.llm.toggle LocalLLMToggle.selectedModel -string "$MODEL_PRESET"
