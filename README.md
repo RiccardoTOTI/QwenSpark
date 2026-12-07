@@ -134,15 +134,21 @@ cp -R macos_menubar/LocalLLMToggle.app /Applications/LocalLLMToggle.app
 open /Applications/LocalLLMToggle.app
 ```
 
-To launch automatically on login, add `/Applications/LocalLLMToggle.app` under **System Settings → General → Login Items**.
+To launch automatically on login, use the **Launch at Login** menu item (or add `/Applications/LocalLLMToggle.app` under **System Settings → General → Login Items**).
 
 ### Menu Bar Controls
 - **`● Qwen4 XXS` / `● Inkling` / `● LLM`** — healthy on `http://127.0.0.1:8080/health` (detects both app-managed and externally started servers)
 - **`◐ ...`** — loading weights
 - **`○ LLM`** — stopped
+- **Memory graph:** a live sparkline of the model's memory footprint is drawn next to the status icon (toggleable via "Show Memory Graph in Menu Bar"). Opening the menu shows a larger history chart (model vs system-wide memory), plus current values: `Model memory: X.X GB of 24 GB (NN%)` and system used/free/compressed.
 - **Model Profile:** switch between `Qwen4-35B-A3B (IQ3_XXS)`, `Qwen4-35B-A3B (IQ3_S)`, and `Inkling-2-Mini (IQ3_S)` (persisted across restarts)
 - **Context Window:** `32K` / `64K` / `128K` (`q4_0` KV cache)
 - **Qwen4 Speculative MTP (+0.5 GB VRAM):** toggle `--spec-type draft-mtp --spec-draft-n-max 2`
+- **Port:** configurable llama-server port (default `8080`); changing it restarts an app-managed server automatically
+- **Throughput:** live prompt/generation tok/s from llama-server `/metrics` (the app starts managed servers with `--metrics`)
+- **KV context:** largest observed sequence length vs. the configured context size (⚠️ above 90%)
+- **Crash auto-restart:** an app-managed server that exits unexpectedly is relaunched up to 3 times with backoff
+- **Memory alerts:** a warning appears when system memory pressure exceeds 85%
 - **Open Server Log** (`/tmp/local-llm-llama-server.log`), **Open Models Folder** (`~/.local/share/local-llm/models/qwen4-35b-a3b`), **Quit**.
 
 ---
