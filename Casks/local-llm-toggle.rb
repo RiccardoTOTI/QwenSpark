@@ -1,8 +1,8 @@
 cask "local-llm-toggle" do
   arch arm: "arm64"
 
-  version "{{VERSION}}"
-  sha256 "{{SHA256}}"
+  version "1.0.0"
+  sha256 :no_check
 
   url "https://github.com/RiccardoTOTI/local-llm-macos/releases/download/v#{version}/LocalLLMToggle-#{version}-#{arch}.zip",
       verified: "github.com/RiccardoTOTI/local-llm-macos/"
@@ -25,7 +25,7 @@ cask "local-llm-toggle" do
 
   caveats <<~EOS
     LocalLLMToggle.app is ad-hoc signed. If macOS blocks the first launch, install with:
-      brew install --cask --no-quarantine RiccardoTOTI/tap/local-llm-toggle
+      brew install --cask --no-quarantine riccardototi/local-llm/local-llm-toggle
     or remove quarantine manually:
       xattr -dr com.apple.quarantine /Applications/LocalLLMToggle.app
 

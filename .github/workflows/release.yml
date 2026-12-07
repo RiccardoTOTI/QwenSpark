@@ -89,11 +89,16 @@ jobs:
           (cd "$DIST_DIR" && shasum -a 256 "$ZIP_NAME" "$DMG_NAME" > SHA256SUMS.txt)
           ZIP_SHA256="$(shasum -a 256 "$DIST_DIR/$ZIP_NAME" | awk '{print $1}')"
 
-          sed \
-            -e "s/{{VERSION}}/${VERSION}/g" \
-            -e "s/{{SHA256}}/${ZIP_SHA256}/g" \
-            packaging/homebrew/Casks/local-llm-toggle.rb \
-            > "$DIST_DIR/local-llm-toggle.rb"
+          python3 - "$VERSION" "$ZIP_SHA256" <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          version, sha = sys.argv[1], sys.argv[2]
+          src = Path("Casks/local-llm-toggle.rb").read_text(encoding="utf-8")
+          src = re.sub(r'(?m)^  version "[^"]*"$', f'  version "{version}"', src, count=1)
+          src = re.sub(r'(?m)^  sha256 .*$', f'  sha256 "{sha}"', src, count=1)
+          Path("dist/local-llm-toggle.rb").write_text(src, encoding="utf-8")
+          PY
 
           echo "zip_sha256=${ZIP_SHA256}" >> "$GITHUB_OUTPUT"
           cat "$DIST_DIR/SHA256SUMS.txt"
@@ -118,26 +123,18 @@ jobs:
             dist/SHA256SUMS.txt
             dist/local-llm-toggle.rb
 
-      - name: Update Homebrew Tap (optional, requires HOMEBREW_TAP_TOKEN)
+      - name: Update Homebrew Cask on main
         if: github.event_name == 'push' && steps.version.outputs.prerelease == 'false'
         env:
-          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          TAP_REPO: RiccardoTOTI/homebrew-tap
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          if [[ -z "${TAP_TOKEN:-}" ]]; then
-            echo "HOMEBREW_TAP_TOKEN secret not configured; skipping Homebrew Tap update."
-            exit 0
-          fi
-          TAP_DIR="$(mktemp -d)"
-          git clone "https://x-access-token:${TAP_TOKEN}@github.com/${TAP_REPO}.git" "$TAP_DIR"
-          mkdir -p "$TAP_DIR/Casks"
-          cp dist/local-llm-toggle.rb "$TAP_DIR/Casks/local-llm-toggle.rb"
-          cd "$TAP_DIR"
+          git fetch origin main
+          git checkout -B main origin/main
+          cp dist/local-llm-toggle.rb Casks/local-llm-toggle.rb
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Casks/local-llm-toggle.rb
           if ! git diff --cached --quiet; then
-            git commit -m "local-llm-toggle ${VERSION}"
-            git push origin HEAD
+            git commit -m "chore(cask): update local-llm-toggle to ${VERSION} [skip ci]"
+            git push origin main
           fi

@@ -18,13 +18,12 @@ Includes:
 
 ### Option A: Homebrew Cask (Pre-built binary, no Xcode required)
 
-Once a SemVer release (`v1.0.0+`) is published and the `RiccardoTOTI/homebrew-tap` repo is set up:
-
 ```bash
-brew install --cask --no-quarantine RiccardoTOTI/tap/local-llm-toggle
+brew tap riccardototi/local-llm https://github.com/RiccardoTOTI/local-llm-macos.git
+brew install --cask --no-quarantine riccardototi/local-llm/local-llm-toggle
 ```
 
-This installs `/Applications/LocalLLMToggle.app`, `llama.cpp` (`llama-server`), and the `download-qwen4` CLI command. You can also download the `.dmg` or `.zip` directly from [GitHub Releases](https://github.com/RiccardoTOTI/local-llm-macos/releases).
+This installs `/Applications/LocalLLMToggle.app`, `llama.cpp` (`llama-server`), and the `download-qwen4` CLI command. Future updates are a single `brew upgrade`. You can also download the `.dmg` or `.zip` directly from [GitHub Releases](https://github.com/RiccardoTOTI/local-llm-macos/releases).
 
 ### Option B: From Source (`install.sh`)
 
@@ -216,8 +215,8 @@ local-llm-macos/
 ├── pyproject.toml
 ├── .github/workflows/
 │   └── release.yml               # SemVer CI build (.zip, .dmg, SHA256SUMS, Homebrew Cask)
-├── packaging/homebrew/Casks/
-│   └── local-llm-toggle.rb       # Homebrew Cask template
+├── Casks/
+│   └── local-llm-toggle.rb       # Homebrew Cask (auto-updated on release)
 ├── scripts/
 │   └── download_qwen4.sh         # Downloads Qwen4-35B-A3B GGUF + n-gram PLE shard
 ├── macos_menubar/
@@ -236,7 +235,7 @@ local-llm-macos/
    git tag v1.0.0
    git push origin v1.0.0
    ```
-3. GitHub Actions ([`.github/workflows/release.yml`](./.github/workflows/release.yml)) automatically builds `LocalLLMToggle.app` on `macos-15` (`arm64`), publishes `.zip`, `.dmg`, `SHA256SUMS.txt`, and a rendered `local-llm-toggle.rb` Cask to GitHub Releases. If a `HOMEBREW_TAP_TOKEN` secret is configured in repo settings, it also updates `RiccardoTOTI/homebrew-tap` automatically.
+3. GitHub Actions ([`.github/workflows/release.yml`](./.github/workflows/release.yml)) automatically builds `LocalLLMToggle.app` on `macos-15` (`arm64`), publishes `.zip`, `.dmg`, and `SHA256SUMS.txt` to GitHub Releases, and updates [`Casks/local-llm-toggle.rb`](./Casks/local-llm-toggle.rb) on `main` automatically using `GITHUB_TOKEN` (no extra repo or secret required).
 
 ---
 
