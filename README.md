@@ -1,5 +1,9 @@
 # QwenSpark — Qwen4-35B-A3B on macOS Apple Silicon & `pi` Harness
 
+<p align="center">
+  <img src="./docs/qwenspark-menu.webp" alt="QwenSpark macOS menu bar UI with live memory graph" width="360" />
+</p>
+
 Lightweight, zero-dependency local LLM inference toolkit for **24 GB Apple Silicon Macs** (tested on **MacBook Pro M4 Pro, 24 GB unified memory, macOS**) powered by **`Qwen4-35B-A3B` GSQ-RCO**, **`llama.cpp`** native **NVMe SSD streaming (`--load-mode mmap --lazy-mode on --ple`)**, and the **`pi`** coding harness.
 
 Supported Qwen4 quantization profiles out of the box (`ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF` — 35B MoE, 3B active + 20.5B SSD-streamed n-gram table, hybrid Gated DeltaNet + Qwen Sparse Attention):
