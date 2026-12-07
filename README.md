@@ -16,6 +16,18 @@ Includes:
 
 ## Quick Install (macOS Apple Silicon)
 
+### Option A: Homebrew Cask (Pre-built binary, no Xcode required)
+
+Once a SemVer release (`v1.0.0+`) is published and the `RiccardoTOTI/homebrew-tap` repo is set up:
+
+```bash
+brew install --cask --no-quarantine RiccardoTOTI/tap/local-llm-toggle
+```
+
+This installs `/Applications/LocalLLMToggle.app`, `llama.cpp` (`llama-server`), and the `download-qwen4` CLI command. You can also download the `.dmg` or `.zip` directly from [GitHub Releases](https://github.com/RiccardoTOTI/local-llm-macos/releases).
+
+### Option B: From Source (`install.sh`)
+
 Prerequisites: **Homebrew**, **Node.js 22 (`npm`)**, and **`hf` CLI** (`pip install -U "huggingface_hub[cli]"` for downloading Qwen4).
 
 ```bash
@@ -127,7 +139,7 @@ To launch automatically on login, use the **Launch at Login** menu item (or add 
 - **`● Qwen4 XXS` / `● Qwen4 S` / `● Qwen4`** — healthy on `http://127.0.0.1:8080/health` (detects both app-managed and externally started servers)
 - **`◐ ...`** — loading weights
 - **`○ Qwen4`** — stopped
-- **Memory graph:** a live sparkline of the model's memory footprint is drawn next to the status icon (toggleable via "Show Memory Graph in Menu Bar"). Opening the menu shows a full-width aligned history chart (model vs system-wide memory) sampled via zero-overhead `proc_pid_rusage`, plus current values: `Model memory: X.X GB of 24.0 GB (NN%)` and system used/free/compressed.
+- **Memory & Avg tok/s:** the menu bar displays live model memory and average generation speed (`● Qwen4 XXS · 14.0 GB · 45.2 tok/s`, toggleable via "Show Avg tok/s in Menu Bar"). Opening the menu shows a full-width aligned history chart (model vs system-wide memory) sampled via zero-overhead `proc_pid_rusage`, plus current values: `Model memory: X.X GB of 24.0 GB (NN%)` and system used/free/compressed.
 - **Model Profile:** switch between `Qwen4-35B-A3B (IQ3_XXS)` and `Qwen4-35B-A3B (IQ3_S)` (persisted across restarts)
 - **Context Window:** `32K` / `64K` / `128K` (`q4_0` KV cache)
 - **Qwen4 Speculative MTP (+0.5 GB VRAM):** toggle `--spec-type draft-mtp --spec-draft-n-max 2`
@@ -136,7 +148,8 @@ To launch automatically on login, use the **Launch at Login** menu item (or add 
 - **KV context:** largest observed sequence length vs. the configured context size (⚠️ above 90%)
 - **Crash auto-restart:** an app-managed server that exits unexpectedly is relaunched up to 3 times with backoff
 - **Memory alerts:** a warning appears when system memory pressure exceeds 85%
-- **Open Server Log** (`/tmp/local-llm-llama-server.log`), **Open Models Folder** (`~/.local/share/local-llm/models/qwen4-35b-a3b`), **Quit**.
+- **Download Qwen4 Weights…:** launches an interactive picker (`IQ3_XXS` / `IQ3_S` + `BF16` / `Q8_0` n-gram PLE) and runs the bundled `download_qwen4.sh` inside Terminal with live progress
+- **Open Server Log** (`/tmp/local-llm-llama-server.log`), **Open Models Folder** (`~/.local/share/local-llm/models/qwen4-35b-a3b`), **Start at Login**, **Quit**.
 
 ---
 
@@ -198,8 +211,13 @@ alias pi-qwen4='pi --no-extensions --no-mcp --no-skills --model llama-cpp/qwen4-
 ```text
 local-llm-macos/
 ├── README.md
+├── VERSION                       # Semantic Version source of truth (X.Y.Z)
 ├── install.sh                    # Automated macOS installer (brew, llama-server, pi, app, config)
 ├── pyproject.toml
+├── .github/workflows/
+│   └── release.yml               # SemVer CI build (.zip, .dmg, SHA256SUMS, Homebrew Cask)
+├── packaging/homebrew/Casks/
+│   └── local-llm-toggle.rb       # Homebrew Cask template
 ├── scripts/
 │   └── download_qwen4.sh         # Downloads Qwen4-35B-A3B GGUF + n-gram PLE shard
 ├── macos_menubar/
@@ -209,6 +227,16 @@ local-llm-macos/
     ├── run_pi_eval.py            # 4-task standalone pi harness coding benchmark
     └── run_benchmark.py          # Local coding task definitions
 ```
+
+### Releasing a New Version (Semantic Versioning)
+
+1. Bump `VERSION` and `pyproject.toml` (`MAJOR.MINOR.PATCH`, e.g. `1.0.0`).
+2. Commit and push a matching SemVer tag:
+   ```bash
+   git tag v1.0.0
+   git push origin v1.0.0
+   ```
+3. GitHub Actions ([`.github/workflows/release.yml`](./.github/workflows/release.yml)) automatically builds `LocalLLMToggle.app` on `macos-15` (`arm64`), publishes `.zip`, `.dmg`, `SHA256SUMS.txt`, and a rendered `local-llm-toggle.rb` Cask to GitHub Releases. If a `HOMEBREW_TAP_TOKEN` secret is configured in repo settings, it also updates `RiccardoTOTI/homebrew-tap` automatically.
 
 ---
 

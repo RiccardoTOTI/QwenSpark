@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "local-llm-macos"
-version = "0.2.0"
-description = "Apple Silicon local LLM inference toolkit (llama.cpp menu bar toggle, pi harness config, and coding benchmarks)"
+version = "1.0.0"
+description = "Apple Silicon Qwen4-35B-A3B local LLM inference toolkit (llama.cpp menu bar toggle, pi harness config, and coding benchmarks)"
 requires-python = ">=3.11"
 dependencies = []
