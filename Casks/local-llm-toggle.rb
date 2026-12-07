@@ -1,8 +1,8 @@
 cask "local-llm-toggle" do
   arch arm: "arm64"
 
-  version "1.0.0"
-  sha256 "555c44e6f6eb09c41b2d1aa3056ce746a7a6416423f4e112f8cc53ecc0b1bbe4"
+  version "1.1.0"
+  sha256 "65acea01258dee4628f662af968d2b0d56235cff5b3fa677796ed6c01d821059"
 
   url "https://github.com/RiccardoTOTI/local-llm-macos/releases/download/v#{version}/LocalLLMToggle-#{version}-#{arch}.zip"
   name "LocalLLM Toggle"
