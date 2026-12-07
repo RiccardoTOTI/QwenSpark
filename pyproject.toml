@@ -3,14 +3,8 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "inkling-agent"
-version = "0.1.0"
-description = "Lightweight local coding agent powered by Inkling-2-Mini via llama.cpp"
+name = "local-llm-macos"
+version = "0.2.0"
+description = "Apple Silicon local LLM inference toolkit (llama.cpp menu bar toggle, pi harness config, and coding benchmarks)"
 requires-python = ">=3.11"
 dependencies = []
-
-[project.scripts]
-inkling-agent = "inkling_agent.cli:main"
-
-[tool.setuptools.packages.find]
-include = ["inkling_agent*"]
