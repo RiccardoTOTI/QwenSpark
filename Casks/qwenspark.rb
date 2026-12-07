@@ -2,7 +2,7 @@ cask "qwenspark" do
   arch arm: "arm64"
 
   version "2.0.0"
-  sha256 :no_check
+  sha256 "4941c706ca7f2a8dc7043e2ce9d4997295ba9d89e154024b077b080c833e990d"
 
   url "https://github.com/RiccardoTOTI/local-llm-macos/releases/download/v#{version}/QwenSpark-#{version}-#{arch}.zip"
   name "QwenSpark"
