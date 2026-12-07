@@ -8,18 +8,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
-
-from inkling_agent.agent import AgentConfig, CodingAgent
-from inkling_agent.config import LLMConfig
-from inkling_agent.controller import (
-    LlamaLogprobSystemOneBackend,
-    OpenJevHttpBackend,
-    SystemOneBackend,
-    SystemOneDecisionController,
-)
-from inkling_agent.llm import LocalLLMClient
-from inkling_agent.tools import WorkspaceGuard
+from typing import Any, Sequence
 
 
 @dataclass(frozen=True)
@@ -158,9 +147,13 @@ def run_task(
     task: BenchmarkTask,
     *,
     controller_mode: str,
-    sys2_client: LocalLLMClient,
-    sys1_backend: SystemOneBackend | None,
+    sys2_client: Any,
+    sys1_backend: Any | None,
 ) -> TaskRunRecord:
+    from inkling_agent.agent import AgentConfig, CodingAgent
+    from inkling_agent.controller import SystemOneDecisionController
+    from inkling_agent.tools import WorkspaceGuard
+
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for rel_path, content in task.files.items():
@@ -225,8 +218,12 @@ def print_summary(records: list[TaskRunRecord]) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    from inkling_agent.config import LLMConfig
+    from inkling_agent.controller import LlamaLogprobSystemOneBackend, OpenJevHttpBackend
+    from inkling_agent.llm import LocalLLMClient
+
     parser = argparse.ArgumentParser(
-        description="Run local coding benchmark on Inkling-2-Mini (rules vs system1)."
+        description="Run local coding benchmark on a local llama.cpp model (rules vs system1)."
     )
     parser.add_argument(
         "--controller",
@@ -247,7 +244,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--sys2-model",
-        default="inkling-2-mini-pi",
+        default="qwen4-35b-a3b",
         help="System-2 model alias.",
     )
     parser.add_argument(
@@ -276,7 +273,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     sys2_client = LocalLLMClient(LLMConfig(base_url=args.sys2_url, model=args.sys2_model))
 
-    def _make_backend(mode: str) -> SystemOneBackend | None:
+    def _make_backend(mode: str) -> Any | None:
         if mode == "openjev":
             return OpenJevHttpBackend(
                 base_url=args.sys1_url or "http://127.0.0.1:8081/v1",

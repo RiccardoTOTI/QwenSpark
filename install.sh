@@ -3,6 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONTEXT_PRESET="64k"
+MODEL_PRESET="qwen4-iq3-xxs"
+NGRAM_PRESET="bf16"
+DOWNLOAD_MODEL=0
 AUTO_YES=0
 DRY_RUN=0
 
@@ -10,22 +13,39 @@ usage() {
   cat <<'EOF'
 Usage: ./install.sh [options]
 
-Installs and configures Inkling-2-Mini (llama-server), pi harness,
-InklingToggle.app in /Applications, local provider registration, and compaction.
+Installs and configures LocalLLM Toggle (llama.cpp on Apple Silicon), pi harness,
+LocalLLMToggle.app in /Applications, multi-model provider registration
+(Qwen4-35B-A3B & Inkling-2-Mini), and calibrated auto-compaction.
 
 Options:
-  --context <64k|32k>  Context window & compaction preset (default: 64k)
-  -y, --yes            Auto-approve optional prerequisite installs (brew, node@22)
-  --dry-run            Show planned steps without modifying the system
-  -h, --help           Show this help message
+  --model <qwen4-iq3-xxs|qwen4-iq3-s|inkling-2-mini>
+                            Default model profile (default: qwen4-iq3-xxs)
+  --context <32k|64k|128k>  Context window & compaction preset (default: 64k)
+  --ngram <bf16|q8_0>       Qwen4 n-gram shard precision if downloading (default: bf16)
+  --download-model          Download selected Qwen4 GGUF + n-gram shard via hf CLI
+  -y, --yes                 Auto-approve optional prerequisite installs (brew, node@22)
+  --dry-run                 Show planned steps without modifying the system
+  -h, --help                Show this help message
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --model)
+      MODEL_PRESET="${2:-}"
+      shift 2
+      ;;
     --context)
       CONTEXT_PRESET="${2:-}"
       shift 2
+      ;;
+    --ngram)
+      NGRAM_PRESET="${2:-}"
+      shift 2
+      ;;
+    --download-model)
+      DOWNLOAD_MODEL=1
+      shift
       ;;
     -y|--yes)
       AUTO_YES=1
@@ -47,7 +67,32 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+case "$MODEL_PRESET" in
+  qwen4-iq3-xxs)
+    DEFAULT_PI_MODEL="llama-cpp/qwen4-35b-a3b:high"
+    QWEN4_QUANT="iq3_xxs"
+    ;;
+  qwen4-iq3-s)
+    DEFAULT_PI_MODEL="llama-cpp/qwen4-35b-a3b:high"
+    QWEN4_QUANT="iq3_s"
+    ;;
+  inkling-2-mini)
+    DEFAULT_PI_MODEL="llama-cpp/inkling-2-mini-pi"
+    QWEN4_QUANT=""
+    ;;
+  *)
+    echo "Invalid --model value '$MODEL_PRESET'. Use 'qwen4-iq3-xxs', 'qwen4-iq3-s', or 'inkling-2-mini'." >&2
+    exit 2
+    ;;
+esac
+
 case "$CONTEXT_PRESET" in
+  128k|128K)
+    CTX_LABEL="128K"
+    CTX_WINDOW=131072
+    RESERVE_TOKENS=16384
+    KEEP_RECENT_TOKENS=32768
+    ;;
   64k|64K)
     CTX_LABEL="64K"
     CTX_WINDOW=65536
@@ -61,7 +106,7 @@ case "$CONTEXT_PRESET" in
     KEEP_RECENT_TOKENS=8192
     ;;
   *)
-    echo "Invalid --context value '$CONTEXT_PRESET'. Use '64k' or '32k'." >&2
+    echo "Invalid --context value '$CONTEXT_PRESET'. Use '32k', '64k', or '128k'." >&2
     exit 2
     ;;
 esac
@@ -151,12 +196,19 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Step 2: Install llama.cpp (llama-server) via Homebrew
+# Step 2: Install / verify llama.cpp (llama-server) via Homebrew
 # ---------------------------------------------------------------------------
-log "Step 2/6: Installing llama-server (llama.cpp) via Homebrew"
+log "Step 2/6: Installing/verifying llama-server (llama.cpp) via Homebrew"
 
 if command -v llama-server >/dev/null 2>&1; then
-  echo "llama-server already installed: $(command -v llama-server)"
+  echo "llama-server already installed: $(command -v llama-server) ($(llama-server --version 2>&1 | head -n 1))"
+  if ! llama-server --help 2>&1 | grep -q -- "--lazy-mode"; then
+    echo "Warning: installed llama-server lacks --lazy-mode/--ple (required for Qwen4 SSD streaming)."
+    echo "         Run 'brew upgrade llama.cpp' (requires llama.cpp >= 1.1.1)."
+  elif [[ -f /opt/homebrew/lib/libllama.dylib ]] && ! strings /opt/homebrew/lib/libllama.dylib 2>/dev/null | grep -qx "qwen4"; then
+    echo "Warning: installed llama.cpp lacks Qwen4 architecture/pre-tokenizer support."
+    echo "         Run 'brew upgrade llama.cpp' (requires llama.cpp >= 1.1.1)."
+  fi
 else
   run_cmd brew install llama.cpp
 fi
@@ -178,29 +230,45 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Step 4: Build InklingToggle.app and install to /Applications
+# Step 4: Build LocalLLMToggle.app and install to /Applications
 # ---------------------------------------------------------------------------
-log "Step 4/6: Building InklingToggle.app and installing to /Applications"
+log "Step 4/6: Building LocalLLMToggle.app and installing to /Applications"
 
 if ! command -v swiftc >/dev/null 2>&1; then
   echo "swiftc not found. Install Xcode Command Line Tools first: xcode-select --install" >&2
   exit 1
 fi
 
-run_cmd chmod +x "$SCRIPT_DIR/macos_menubar/build.sh"
+run_cmd chmod +x "$SCRIPT_DIR/macos_menubar/build.sh" "$SCRIPT_DIR/scripts/download_qwen4.sh"
 run_cmd "$SCRIPT_DIR/macos_menubar/build.sh"
 
-# Stop any running InklingToggle instance before replacing the app bundle.
+# Stop any running LocalLLMToggle or legacy InklingToggle instance before replacing.
 if [[ "$DRY_RUN" -eq 0 ]]; then
   while IFS= read -r pid; do
     [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
-  done < <(ps -eo pid=,comm= | awk '/InklingToggle$/ {print $1}')
+  done < <(ps -eo pid=,comm= | awk '/(LocalLLMToggle|InklingToggle)$/ {print $1}')
   sleep 0.5
 fi
 
-run_cmd rm -rf /Applications/InklingToggle.app
-run_cmd cp -R "$SCRIPT_DIR/macos_menubar/InklingToggle.app" /Applications/InklingToggle.app
-run_cmd open /Applications/InklingToggle.app
+run_cmd rm -rf /Applications/LocalLLMToggle.app
+run_cmd cp -R "$SCRIPT_DIR/macos_menubar/LocalLLMToggle.app" /Applications/LocalLLMToggle.app
+
+# Pre-configure menu bar app defaults to match installer flags
+if [[ "$DRY_RUN" -eq 0 ]]; then
+  defaults write local.llm.toggle LocalLLMToggle.selectedModel -string "$MODEL_PRESET"
+  defaults write local.llm.toggle LocalLLMToggle.selectedContext -int "$CTX_WINDOW"
+fi
+
+if [[ "$DOWNLOAD_MODEL" -eq 1 && -n "$QWEN4_QUANT" ]]; then
+  log "Downloading Qwen4-35B-A3B (${QWEN4_QUANT}) + n-gram (${NGRAM_PRESET})"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    "$SCRIPT_DIR/scripts/download_qwen4.sh" --quant "$QWEN4_QUANT" --ngram "$NGRAM_PRESET" --dry-run
+  else
+    "$SCRIPT_DIR/scripts/download_qwen4.sh" --quant "$QWEN4_QUANT" --ngram "$NGRAM_PRESET"
+  fi
+fi
+
+run_cmd open /Applications/LocalLLMToggle.app
 
 # ---------------------------------------------------------------------------
 # Step 5: Register local llama-cpp provider in ~/.pi/agent/models.json
@@ -212,7 +280,7 @@ MODELS_FILE="$PI_AGENT_DIR/models.json"
 SETTINGS_FILE="$PI_AGENT_DIR/settings.json"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  echo "  [dry-run] Merge 'llama-cpp' provider (contextWindow=${CTX_WINDOW}) into $MODELS_FILE"
+  echo "  [dry-run] Merge 'llama-cpp' provider (qwen4-35b-a3b + inkling-2-mini-pi, contextWindow=${CTX_WINDOW}) into $MODELS_FILE"
 else
   mkdir -p "$PI_AGENT_DIR"
   python3 - "$MODELS_FILE" "$CTX_WINDOW" <<'PY'
@@ -242,14 +310,23 @@ providers["llama-cpp"] = {
     "apiKey": "local",
     "models": [
         {
+            "id": "qwen4-35b-a3b",
+            "name": "Qwen4-35B-A3B GSQ-RCO (local llama.cpp + SSD streaming)",
+            "reasoning": True,
+            "input": ["text"],
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+            "contextWindow": ctx_window,
+            "maxTokens": 8192,
+        },
+        {
             "id": "inkling-2-mini-pi",
             "name": "Inkling-2-Mini-pi (local llama.cpp)",
             "reasoning": True,
             "input": ["text"],
             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-            "contextWindow": ctx_window,
+            "contextWindow": min(ctx_window, 65536),
             "maxTokens": 4096,
-        }
+        },
     ],
 }
 
@@ -299,13 +376,15 @@ cat <<EOF
 Done! Summary:
   - llama-server:    $(command -v llama-server 2>/dev/null || echo "planned via brew")
   - pi harness:      $(command -v pi 2>/dev/null || echo "planned via npm")
-  - Menu bar app:    /Applications/InklingToggle.app
-  - Provider config: $MODELS_FILE (contextWindow=${CTX_WINDOW})
+  - Menu bar app:    /Applications/LocalLLMToggle.app (default: ${MODEL_PRESET}, ${CTX_LABEL})
+  - Provider config: $MODELS_FILE (qwen4-35b-a3b + inkling-2-mini-pi, contextWindow=${CTX_WINDOW})
   - Compaction:      $SETTINGS_FILE (reserveTokens=${RESERVE_TOKENS}, keepRecentTokens=${KEEP_RECENT_TOKENS})
 
 Next steps:
-  1. Click "○ Inkling" in your macOS menu bar -> "Start Inkling (${CTX_LABEL})"
-  2. Run pi in any project folder:
-       pi --no-extensions --no-mcp --no-skills --model llama-cpp/inkling-2-mini-pi
-  3. (Optional) Add /Applications/InklingToggle.app to System Settings -> General -> Login Items.
+  1. If using Qwen4-35B-A3B and you haven't downloaded the weights yet:
+       ./scripts/download_qwen4.sh --quant ${QWEN4_QUANT:-iq3_xxs} --ngram ${NGRAM_PRESET}
+  2. Click "○ LLM" in your macOS menu bar -> Start server (${CTX_LABEL})
+  3. Run pi in any project folder:
+       pi --no-extensions --no-mcp --no-skills --model ${DEFAULT_PI_MODEL}
+  4. (Optional) Add /Applications/LocalLLMToggle.app to System Settings -> General -> Login Items.
 EOF

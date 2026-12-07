@@ -2,16 +2,16 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_DIR="$SCRIPT_DIR/InklingToggle.app"
+APP_DIR="$SCRIPT_DIR/LocalLLMToggle.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 
-rm -rf "$APP_DIR"
+rm -rf "$APP_DIR" "$SCRIPT_DIR/InklingToggle.app"
 mkdir -p "$MACOS_DIR"
 
 swiftc -O -framework Cocoa \
-  "$SCRIPT_DIR/InklingToggle.swift" \
-  -o "$MACOS_DIR/InklingToggle"
+  "$SCRIPT_DIR/LocalLLMToggle.swift" \
+  -o "$MACOS_DIR/LocalLLMToggle"
 
 cat <<'EOF' > "$CONTENTS_DIR/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
@@ -19,11 +19,11 @@ cat <<'EOF' > "$CONTENTS_DIR/Info.plist"
 <plist version="1.0">
 <dict>
   <key>CFBundleExecutable</key>
-  <string>InklingToggle</string>
+  <string>LocalLLMToggle</string>
   <key>CFBundleIdentifier</key>
-  <string>local.inkling.toggle</string>
+  <string>local.llm.toggle</string>
   <key>CFBundleName</key>
-  <string>InklingToggle</string>
+  <string>LocalLLMToggle</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

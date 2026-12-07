@@ -1,4 +1,4 @@
-"""Evaluate local Inkling-2-Mini through the `pi` harness (--mode json) with independent unittest verification."""
+"""Evaluate local LLMs through the `pi` harness (--mode json) with independent unittest verification."""
 
 from __future__ import annotations
 
@@ -13,8 +13,21 @@ from pathlib import Path
 from typing import Sequence
 
 from benchmarks.run_benchmark import TASKS, BenchmarkTask
-from inkling_agent.tools import WorkspaceGuard
-from inkling_agent.verifier import WorkspaceVerifier
+
+
+def _verify_workspace(root: Path) -> tuple[bool, str]:
+    """Run independent unittest discovery in the temporary task workspace."""
+    proc = subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        timeout=30.0,
+        check=False,
+    )
+    output = (proc.stderr or proc.stdout or "").strip()
+    last_line = output.splitlines()[-1] if output else f"exit={proc.returncode}"
+    return proc.returncode == 0, last_line
 
 
 def _build_long_context_task() -> BenchmarkTask:
@@ -127,6 +140,7 @@ def run_pi_task(
     task: BenchmarkTask,
     *,
     model: str,
+    thinking: str | None,
     timeout: float,
 ) -> PiEvalRecord:
     with tempfile.TemporaryDirectory() as tmp:
@@ -145,9 +159,10 @@ def run_pi_task(
             "json",
             "--model",
             model,
-            "-p",
-            task.prompt,
         ]
+        if thinking:
+            cmd.extend(["--thinking", thinking])
+        cmd.extend(["-p", task.prompt])
 
         start = time.monotonic()
         try:
@@ -174,13 +189,12 @@ def run_pi_task(
                 error=f"Timed out after {timeout:.0f}s",
             )
 
-        verifier = WorkspaceVerifier(WorkspaceGuard(root))
-        verification = verifier.verify()
+        passed, summary = _verify_workspace(root)
 
         return PiEvalRecord(
             task_name=task.name,
-            verified=verification.passed,
-            tests_summary=verification.summary,
+            verified=passed,
+            tests_summary=summary,
             tool_calls=tool_calls,
             failed_tool_calls=failed_tools,
             total_tokens=tokens,
@@ -191,12 +205,17 @@ def run_pi_task(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Benchmark local Inkling-2-Mini through the `pi` harness."
+        description="Benchmark local llama.cpp models through the `pi` harness."
     )
     parser.add_argument(
         "--model",
-        default="llama-cpp/inkling-2-mini-pi",
-        help="Model selector passed to `pi --model`.",
+        default="llama-cpp/qwen4-35b-a3b",
+        help="Model selector passed to `pi --model` (e.g. llama-cpp/qwen4-35b-a3b or llama-cpp/inkling-2-mini-pi).",
+    )
+    parser.add_argument(
+        "--thinking",
+        default="high",
+        help="Thinking / reasoning effort passed to `pi --thinking` (default: high; Qwen4 supports low, high, xhigh).",
     )
     parser.add_argument(
         "--tasks",
@@ -220,7 +239,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     records: list[PiEvalRecord] = []
     for task in selected:
         print(f"Running [pi] {task.name}...", file=sys.stderr)
-        rec = run_pi_task(task, model=args.model, timeout=args.timeout)
+        rec = run_pi_task(task, model=args.model, thinking=args.thinking, timeout=args.timeout)
         records.append(rec)
         err_note = f" error={rec.error}" if rec.error else ""
         print(
