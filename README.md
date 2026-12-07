@@ -20,7 +20,7 @@ Includes:
 
 ```bash
 brew tap riccardototi/local-llm https://github.com/RiccardoTOTI/local-llm-macos.git
-brew install --cask --no-quarantine riccardototi/local-llm/local-llm-toggle
+brew install --cask riccardototi/local-llm/local-llm-toggle
 ```
 
 This installs `/Applications/LocalLLMToggle.app`, `llama.cpp` (`llama-server`), and the `download-qwen4` CLI command. Future updates are a single `brew upgrade`. You can also download the `.dmg` or `.zip` directly from [GitHub Releases](https://github.com/RiccardoTOTI/local-llm-macos/releases).
