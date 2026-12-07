@@ -210,7 +210,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--model",
         default="llama-cpp/qwen4-35b-a3b",
-        help="Model selector passed to `pi --model` (e.g. llama-cpp/qwen4-35b-a3b or llama-cpp/inkling-2-mini-pi).",
+        help="Model selector passed to `pi --model` (default: llama-cpp/qwen4-35b-a3b).",
     )
     parser.add_argument(
         "--thinking",

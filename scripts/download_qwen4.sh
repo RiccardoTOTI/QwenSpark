@@ -126,11 +126,11 @@ verify_gguf() {
 }
 
 if [[ "$DRY_RUN" -eq 0 ]]; then
-  # Sanity floors: IQ3_XXS model ~14 GB, IQ3_S ~18 GB, BF16 n-gram ~41 GB, Q8_0 ~22 GB.
-  local_min=10_000_000_000
-  [[ "$QUANT" == "IQ3_S" ]] && local_min=13_000_000_000
-  ngram_min=15_000_000_000
-  [[ "$NGRAM" == "Q8_0" ]] && ngram_min=8_000_000_000
+  # Sanity floors: IQ3_XXS model ~15.5 GB, IQ3_S ~16.6 GB, BF16 n-gram ~41 GB, Q8_0 ~22 GB.
+  local_min=10000000000
+  [[ "$QUANT" == "IQ3_S" ]] && local_min=13000000000
+  ngram_min=15000000000
+  [[ "$NGRAM" == "Q8_0" ]] && ngram_min=8000000000
   verify_gguf "$TARGET_DIR/$MODEL_FILE" "$local_min"
   verify_gguf "$TARGET_DIR/$NGRAM_REL" "$ngram_min"
 fi

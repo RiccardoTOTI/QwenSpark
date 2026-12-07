@@ -1,16 +1,16 @@
-# LocalLLM Toggle — macOS Apple Silicon Inference & `pi` Harness Setup
+# LocalLLM Toggle — Qwen4-35B-A3B on macOS Apple Silicon & `pi` Harness
 
-Lightweight, zero-dependency local LLM inference toolkit for **24 GB Apple Silicon Macs** (tested on **MacBook Pro M4 Pro, 24 GB unified memory, macOS**) powered by **`llama.cpp`**, native **NVMe SSD streaming (`--load-mode mmap --lazy-mode on --ple`)**, and the **`pi`** coding harness.
+Lightweight, zero-dependency local LLM inference toolkit for **24 GB Apple Silicon Macs** (tested on **MacBook Pro M4 Pro, 24 GB unified memory, macOS**) powered by **`Qwen4-35B-A3B` GSQ-RCO**, **`llama.cpp`** native **NVMe SSD streaming (`--load-mode mmap --lazy-mode on --ple`)**, and the **`pi`** coding harness.
 
-Supported local model profiles out of the box:
-- **`Qwen4-35B-A3B` GSQ-RCO** (`ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF`, **`IQ3_XXS`** recommended / `IQ3_S` optional) — 35B MoE (3B active) + 20.5B SSD-streamed n-gram table, hybrid Gated DeltaNet + Qwen Sparse Attention.
-- **`Inkling-2-Mini-pi-adapted`** (`metazero/Inkling-2-Mini-pi-adapted-GSQ-RCO-GGUF:IQ3_S`) — lightweight coding model via Hugging Face auto-cache.
+Supported Qwen4 quantization profiles out of the box (`ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF` — 35B MoE, 3B active + 20.5B SSD-streamed n-gram table, hybrid Gated DeltaNet + Qwen Sparse Attention):
+- **`IQ3_XXS`** *(recommended)* — 14.03 GB Metal GPU footprint, 100.2% BF16 recovery, 64K daily / 128K viable.
+- **`IQ3_S`** *(optional)* — 15.11 GB Metal GPU footprint.
 
 Includes:
-1. **One-Command macOS Installer (`install.sh`)** — checks/optionally installs Homebrew and Node.js 22, installs/verifies `llama-server` (`brew install llama.cpp`) and `pi` harness, builds and installs `LocalLLMToggle.app` into `/Applications`, registers both local models under the `llama-cpp` provider, and configures calibrated auto-compaction.
-2. **Qwen4 SSD-Streaming Downloader (`scripts/download_qwen4.sh`)** — downloads the selected `IQ3_XXS` / `IQ3_S` weights plus the shared layer-2 n-gram shard (`BF16` or `Q8_0`).
-3. **Native macOS Menu Bar App (`LocalLLMToggle.app`)** — one-click Start/Stop toggle with live health indicator (`●` / `◐` / `○`), model switcher (`Qwen4 IQ3_XXS`, `Qwen4 IQ3_S`, `Inkling-2-Mini`), `32K / 64K / 128K` context presets, optional Speculative MTP toggle, and log/models folder shortcuts.
-4. **Reproducible Benchmarks (`benchmarks/`)** — automated coding evaluation scripts for the `pi` harness (`run_pi_eval.py`) and local agent experiments (`run_benchmark.py`).
+1. **One-Command macOS Installer (`install.sh`)** — checks/optionally installs Homebrew and Node.js 22, installs/verifies `llama-server` (`brew install llama.cpp`) and `pi` harness, builds and installs `LocalLLMToggle.app` into `/Applications`, registers `qwen4-35b-a3b` under the `llama-cpp` provider, and configures calibrated auto-compaction.
+2. **Qwen4 SSD-Streaming Downloader (`scripts/download_qwen4.sh`)** — downloads the selected `IQ3_XXS` / `IQ3_S` weights plus the shared layer-2 n-gram shard (`BF16` or `Q8_0`), with GGUF header and size verification.
+3. **Native macOS Menu Bar App (`LocalLLMToggle.app`)** — one-click Start/Stop toggle with live health indicator (`●` / `◐` / `○`), Qwen4 quantization switcher (`IQ3_XXS` / `IQ3_S`), `32K / 64K / 128K` context presets, Speculative MTP toggle, live memory history chart, throughput/KV metrics, and log/models folder shortcuts.
+4. **Reproducible Benchmarks (`benchmarks/`)** — automated coding evaluation scripts for the `pi` harness (`run_pi_eval.py`) and task definitions (`run_benchmark.py`).
 
 ---
 
@@ -99,19 +99,6 @@ llama-server \
 - **Low RAM (`32K`):** change `-c 65536` to `-c 32768`.
 - **Optional Speculative Decoding (+10–30% tok/s, +0.49 GB VRAM):** append `--spec-type draft-mtp --spec-draft-n-max 2`.
 
-### Inkling-2-Mini (`IQ3_S`, 64K Context — Lightweight Fallback)
-
-```bash
-llama-server \
-  -hf metazero/Inkling-2-Mini-pi-adapted-GSQ-RCO-GGUF:IQ3_S \
-  -fa on -c 65536 -ctk q4_0 -ctv q4_0 -ub 128 -b 512 -np 1 --jinja \
-  --no-mmproj --no-reasoning-preserve \
-  --chat-template-kwargs '{"reasoning_effort":"high"}' \
-  --temp 0.8 --top-p 1.0 --min-p 0.05 \
-  --alias inkling-2-mini-pi \
-  --host 127.0.0.1 --port 8080
-```
-
 **Why these flags matter on 24 GB:**
 - `--load-mode mmap --lazy-mode on --ple ...`: streams Qwen4's 20.5B n-gram table on demand from NVMe SSD instead of filling RAM.
 - `--no-mmproj`: skips auto-loading the BF16 vision projector (~0.9–2 GB RAM saved for text/code tasks).
@@ -137,11 +124,11 @@ open /Applications/LocalLLMToggle.app
 To launch automatically on login, use the **Launch at Login** menu item (or add `/Applications/LocalLLMToggle.app` under **System Settings → General → Login Items**).
 
 ### Menu Bar Controls
-- **`● Qwen4 XXS` / `● Inkling` / `● LLM`** — healthy on `http://127.0.0.1:8080/health` (detects both app-managed and externally started servers)
+- **`● Qwen4 XXS` / `● Qwen4 S` / `● Qwen4`** — healthy on `http://127.0.0.1:8080/health` (detects both app-managed and externally started servers)
 - **`◐ ...`** — loading weights
-- **`○ LLM`** — stopped
-- **Memory graph:** a live sparkline of the model's memory footprint is drawn next to the status icon (toggleable via "Show Memory Graph in Menu Bar"). Opening the menu shows a larger history chart (model vs system-wide memory), plus current values: `Model memory: X.X GB of 24 GB (NN%)` and system used/free/compressed.
-- **Model Profile:** switch between `Qwen4-35B-A3B (IQ3_XXS)`, `Qwen4-35B-A3B (IQ3_S)`, and `Inkling-2-Mini (IQ3_S)` (persisted across restarts)
+- **`○ Qwen4`** — stopped
+- **Memory graph:** a live sparkline of the model's memory footprint is drawn next to the status icon (toggleable via "Show Memory Graph in Menu Bar"). Opening the menu shows a full-width aligned history chart (model vs system-wide memory) sampled via zero-overhead `proc_pid_rusage`, plus current values: `Model memory: X.X GB of 24.0 GB (NN%)` and system used/free/compressed.
+- **Model Profile:** switch between `Qwen4-35B-A3B (IQ3_XXS)` and `Qwen4-35B-A3B (IQ3_S)` (persisted across restarts)
 - **Context Window:** `32K` / `64K` / `128K` (`q4_0` KV cache)
 - **Qwen4 Speculative MTP (+0.5 GB VRAM):** toggle `--spec-type draft-mtp --spec-draft-n-max 2`
 - **Port:** configurable llama-server port (default `8080`); changing it restarts an app-managed server automatically
@@ -157,7 +144,7 @@ To launch automatically on login, use the **Launch at Login** menu item (or add 
 
 ### 1. Local Provider (`~/.pi/agent/models.json`)
 
-`install.sh` automatically registers both local models under `llama-cpp`:
+`install.sh` automatically registers `qwen4-35b-a3b` under `llama-cpp`:
 
 ```json
 {
@@ -175,15 +162,6 @@ To launch automatically on login, use the **Launch at Login** menu item (or add 
           "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
           "contextWindow": 65536,
           "maxTokens": 8192
-        },
-        {
-          "id": "inkling-2-mini-pi",
-          "name": "Inkling-2-Mini-pi (local llama.cpp)",
-          "reasoning": true,
-          "input": ["text"],
-          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
-          "contextWindow": 65536,
-          "maxTokens": 4096
         }
       ]
     }
@@ -206,15 +184,11 @@ To launch automatically on login, use the **Launch at Login** menu item (or add 
 ```bash
 # Qwen4-35B-A3B
 pi --no-extensions --no-mcp --no-skills --model llama-cpp/qwen4-35b-a3b:high
-
-# Inkling-2-Mini
-pi --no-extensions --no-mcp --no-skills --model llama-cpp/inkling-2-mini-pi
 ```
 
-Optional `~/.zshrc` aliases:
+Optional `~/.zshrc` alias:
 ```bash
 alias pi-qwen4='pi --no-extensions --no-mcp --no-skills --model llama-cpp/qwen4-35b-a3b:high'
-alias pi-inkling='pi --no-extensions --no-mcp --no-skills --model llama-cpp/inkling-2-mini-pi'
 ```
 
 ---
@@ -229,11 +203,11 @@ local-llm-macos/
 ├── scripts/
 │   └── download_qwen4.sh         # Downloads Qwen4-35B-A3B GGUF + n-gram PLE shard
 ├── macos_menubar/
-│   ├── LocalLLMToggle.swift      # Native Swift/AppKit multi-model menu bar toggle
+│   ├── LocalLLMToggle.swift      # Native Swift/AppKit Qwen4 menu bar toggle
 │   └── build.sh                  # Builds & ad-hoc signs LocalLLMToggle.app
 └── benchmarks/
     ├── run_pi_eval.py            # 4-task standalone pi harness coding benchmark
-    └── run_benchmark.py          # Local coding task definitions & runner
+    └── run_benchmark.py          # Local coding task definitions
 ```
 
 ---
@@ -245,22 +219,18 @@ local-llm-macos/
 ```bash
 # Evaluate Qwen4-35B-A3B (default, --thinking high)
 PYTHONPATH=. python3 benchmarks/run_pi_eval.py
-
-# Evaluate Inkling-2-Mini
-PYTHONPATH=. python3 benchmarks/run_pi_eval.py --model llama-cpp/inkling-2-mini-pi
 ```
 
-Head-to-head results on **MacBook Pro M4 Pro (24 GB unified RAM)**:
+Results on **MacBook Pro M4 Pro (24 GB unified RAM)** with **Qwen4-35B-A3B `IQ3_XXS`** (128K context, SSD PLE, ~45–49 tok/s):
 
-| Task | **Qwen4-35B-A3B `IQ3_XXS`** (128K, SSD PLE, ~45–49 tok/s) | Inkling-2-Mini `IQ3_S` (32K, ~29.4 tok/s) | Inkling-2-Mini `IQ3_S` (64K, ~29.7 tok/s) | Verified |
-|---|---|---|---|---|
-| `bugfix_single_file` | 5 calls, 8,327 tok, **10.1s** | 3 calls, 7,842 tok, 21.4s | 5 calls, 12,436 tok, 27.8s | **PASS** |
-| `multifile_feature_and_fix` | 8 calls, 11,102 tok, **20.4s** | 3 calls, 10,620 tok, 34.6s | 4 calls, 14,861 tok, 42.8s | **PASS** |
-| `stateful_lru_cache_edges` | 5 calls, 11,087 tok, **16.3s** | 2 calls, 7,414 tok, 26.6s | 3 calls, 10,240 tok, 42.9s | **PASS** |
-| `long_context_20_modules` | 11 calls, 27,731 tok, **29.0s** | 5 calls, 15,446 tok, 32.1s | 7 calls, 23,480 tok, 44.5s | **PASS** |
-| **Total** | **4/4 PASS (avg 19.0s)** | **4/4 PASS (avg 28.7s)** | **4/4 PASS (avg 39.5s)** | **100%** |
+| Task | Tool Calls | Total Tokens | Wall Time | Verified |
+|---|---:|---:|---:|---|
+| `bugfix_single_file` | 5 | 8,327 | **10.1s** | **PASS** |
+| `multifile_feature_and_fix` | 8 | 11,102 | **20.4s** | **PASS** |
+| `stateful_lru_cache_edges` | 5 | 11,087 | **16.3s** | **PASS** |
+| `long_context_20_modules` | 11 | 27,731 | **29.0s** | **PASS** |
+| **Total** | **29** | **58,247** | **avg 19.0s** | **4/4 PASS (100%)** |
 
 ### Key Takeaways
-- **Qwen4-35B-A3B (`IQ3_XXS`, 128K) is ~2.1× faster than Inkling-2-Mini (64K)** (`19.0s` vs `39.5s` avg wall time, ~45–49 tok/s decode vs ~29.7 tok/s) while delivering **2× the context window** (`128K` vs `64K`) and **4/4 PASS**.
-- **SSD-streamed PLE (`--load-mode mmap --lazy-mode on --ple`)** unlocks 35B+20B-engram class models like `Qwen4-35B-A3B` on 24 GB unified memory without sacrificing context length.
-- **Native OpenAI `tool_calls` + `pi` harness** cut iteration count and solve time dramatically compared to raw JSON-in-content prompting.
+- **SSD-streamed PLE (`--load-mode mmap --lazy-mode on --ple`)** unlocks 35B+20B-engram class models like `Qwen4-35B-A3B` on 24 GB unified memory at ~45–49 tok/s without sacrificing 128K context length.
+- **Native OpenAI `tool_calls` + `pi` harness** achieve 4/4 PASS in an average of 19.0s per task.

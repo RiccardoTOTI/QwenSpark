@@ -13,13 +13,13 @@ usage() {
   cat <<'EOF'
 Usage: ./install.sh [options]
 
-Installs and configures LocalLLM Toggle (llama.cpp on Apple Silicon), pi harness,
-LocalLLMToggle.app in /Applications, multi-model provider registration
-(Qwen4-35B-A3B & Inkling-2-Mini), and calibrated auto-compaction.
+Installs and configures LocalLLM Toggle for Qwen4-35B-A3B (llama.cpp on Apple Silicon),
+pi harness, LocalLLMToggle.app in /Applications, local provider registration,
+and calibrated auto-compaction.
 
 Options:
-  --model <qwen4-iq3-xxs|qwen4-iq3-s|inkling-2-mini>
-                            Default model profile (default: qwen4-iq3-xxs)
+  --model <qwen4-iq3-xxs|qwen4-iq3-s>
+                            Default Qwen4 quantization profile (default: qwen4-iq3-xxs)
   --context <32k|64k|128k>  Context window & compaction preset (default: 64k)
   --ngram <bf16|q8_0>       Qwen4 n-gram shard precision if downloading (default: bf16)
   --download-model          Download selected Qwen4 GGUF + n-gram shard via hf CLI
@@ -76,12 +76,8 @@ case "$MODEL_PRESET" in
     DEFAULT_PI_MODEL="llama-cpp/qwen4-35b-a3b:high"
     QWEN4_QUANT="iq3_s"
     ;;
-  inkling-2-mini)
-    DEFAULT_PI_MODEL="llama-cpp/inkling-2-mini-pi"
-    QWEN4_QUANT=""
-    ;;
   *)
-    echo "Invalid --model value '$MODEL_PRESET'. Use 'qwen4-iq3-xxs', 'qwen4-iq3-s', or 'inkling-2-mini'." >&2
+    echo "Invalid --model value '$MODEL_PRESET'. Use 'qwen4-iq3-xxs' or 'qwen4-iq3-s'." >&2
     exit 2
     ;;
 esac
@@ -242,11 +238,11 @@ fi
 run_cmd chmod +x "$SCRIPT_DIR/macos_menubar/build.sh" "$SCRIPT_DIR/scripts/download_qwen4.sh"
 run_cmd "$SCRIPT_DIR/macos_menubar/build.sh"
 
-# Stop any running LocalLLMToggle or legacy InklingToggle instance before replacing.
+# Stop any running LocalLLMToggle instance before replacing.
 if [[ "$DRY_RUN" -eq 0 ]]; then
   while IFS= read -r pid; do
     [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
-  done < <(ps -eo pid=,comm= | awk '/(LocalLLMToggle|InklingToggle)$/ {print $1}')
+  done < <(ps -eo pid=,comm= | awk '/LocalLLMToggle$/ {print $1}')
   sleep 0.5
 fi
 
@@ -288,7 +284,7 @@ MODELS_FILE="$PI_AGENT_DIR/models.json"
 SETTINGS_FILE="$PI_AGENT_DIR/settings.json"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  echo "  [dry-run] Merge 'llama-cpp' provider (qwen4-35b-a3b + inkling-2-mini-pi, contextWindow=${CTX_WINDOW}) into $MODELS_FILE"
+  echo "  [dry-run] Merge 'llama-cpp' provider (qwen4-35b-a3b, contextWindow=${CTX_WINDOW}) into $MODELS_FILE"
 else
   mkdir -p "$PI_AGENT_DIR"
   python3 - "$MODELS_FILE" "$CTX_WINDOW" <<'PY'
@@ -325,15 +321,6 @@ providers["llama-cpp"] = {
             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
             "contextWindow": ctx_window,
             "maxTokens": 8192,
-        },
-        {
-            "id": "inkling-2-mini-pi",
-            "name": "Inkling-2-Mini-pi (local llama.cpp)",
-            "reasoning": True,
-            "input": ["text"],
-            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-            "contextWindow": min(ctx_window, 65536),
-            "maxTokens": 4096,
         },
     ],
 }
@@ -385,14 +372,14 @@ Done! Summary:
   - llama-server:    $(command -v llama-server 2>/dev/null || echo "planned via brew")
   - pi harness:      $(command -v pi 2>/dev/null || echo "planned via npm")
   - Menu bar app:    /Applications/LocalLLMToggle.app (default: ${MODEL_PRESET}, ${CTX_LABEL})
-  - Provider config: $MODELS_FILE (qwen4-35b-a3b + inkling-2-mini-pi, contextWindow=${CTX_WINDOW})
+  - Provider config: $MODELS_FILE (qwen4-35b-a3b, contextWindow=${CTX_WINDOW})
   - Compaction:      $SETTINGS_FILE (reserveTokens=${RESERVE_TOKENS}, keepRecentTokens=${KEEP_RECENT_TOKENS})
 
 Next steps:
-  1. If using Qwen4-35B-A3B and you haven't downloaded the weights yet:
-       ./scripts/download_qwen4.sh --quant ${QWEN4_QUANT:-iq3_xxs} --ngram ${NGRAM_PRESET}
-  2. Click "○ LLM" in your macOS menu bar -> Start server (${CTX_LABEL})
+  1. If you haven't downloaded Qwen4-35B-A3B weights yet:
+       ./scripts/download_qwen4.sh --quant ${QWEN4_QUANT} --ngram ${NGRAM_PRESET}
+  2. Click "○ Qwen4" in your macOS menu bar -> Start server (${CTX_LABEL})
   3. Run pi in any project folder:
        pi --no-extensions --no-mcp --no-skills --model ${DEFAULT_PI_MODEL}
-  4. (Optional) Add /Applications/LocalLLMToggle.app to System Settings -> General -> Login Items.
+  4. (Optional) Enable "Start at Login" from the menu bar dropdown.
 EOF

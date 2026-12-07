@@ -5,39 +5,18 @@ import ServiceManagement
 
 // MARK: - Memory sampling helpers
 
-private let kProcPidTaskInfo: Int32 = 4
-
-// Mirrors struct proc_taskinfo from <libproc.h>
-private struct ProcTaskInfoRaw {
-    var pti_virtual_size: UInt64 = 0
-    var pti_resident_size: UInt64 = 0
-    var pti_total_user: UInt64 = 0
-    var pti_total_system: UInt64 = 0
-    var pti_threads_user: UInt64 = 0
-    var pti_threads_system: UInt64 = 0
-    var pti_policy: Int32 = 0
-    var pti_faults: Int32 = 0
-    var pti_pageins: Int32 = 0
-    var pti_cow_faults: Int32 = 0
-    var pti_messages_sent: Int32 = 0
-    var pti_messages_received: Int32 = 0
-    var pti_syscalls_mach: Int32 = 0
-    var pti_syscalls_unix: Int32 = 0
-    var pti_csw: Int32 = 0
-    var pti_threadnum: Int32 = 0
-    var pti_numrunning: Int32 = 0
-    var pti_priority: Int32 = 0
-}
-
-/// Resident memory of a process (does NOT include Metal/GPU buffers or lazy mmap
-/// pages; used as a lightweight fallback when the vmmap footprint is unavailable).
-private func residentMemoryBytes(pid: Int32) -> UInt64? {
-    var info = ProcTaskInfoRaw()
-    let size = Int32(MemoryLayout<ProcTaskInfoRaw>.stride)
-    let result = withUnsafeMutablePointer(to: &info) { ptr -> Int32 in
-        proc_pidinfo(pid, kProcPidTaskInfo, 0, UnsafeMutableRawPointer(ptr), size)
+/// Returns the process memory footprint in bytes using a single zero-overhead
+/// `proc_pid_rusage` syscall (taking the max of physical footprint and resident
+/// size so both Metal/KV allocations and mmap-resident GGUF pages are reflected).
+private func processMemoryBytes(pid: Int32) -> UInt64? {
+    var usage = rusage_info_v4()
+    let rc = withUnsafeMutablePointer(to: &usage) { ptr in
+        ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+            proc_pid_rusage(pid, RUSAGE_INFO_V4, $0)
+        }
     }
-    return result == size ? info.pti_resident_size : nil
+    guard rc == 0 else { return nil }
+    return max(usage.ri_phys_footprint, usage.ri_resident_size)
 }
 
 private struct SystemMemoryStats {
@@ -45,7 +24,6 @@ private struct SystemMemoryStats {
     var availableBytes: UInt64 // free + inactive
     var usedBytes: UInt64
     var compressedBytes: UInt64
-    var swapUsedBytes: UInt64
 }
 
 private func systemMemory() -> SystemMemoryStats? {
@@ -65,19 +43,223 @@ private func systemMemory() -> SystemMemoryStats? {
     let total = ProcessInfo.processInfo.physicalMemory
     let available = (UInt64(stats.free_count) + UInt64(stats.inactive_count)) * page
     let compressed = UInt64(stats.compressor_page_count) * page
-    let swapUsed = UInt64(stats.swapins) * page // rough: swap traffic, not current usage
     let used = total > available ? total - available : 0
     return SystemMemoryStats(
         totalBytes: total,
         availableBytes: available,
         usedBytes: used,
-        compressedBytes: compressed,
-        swapUsedBytes: swapUsed
+        compressedBytes: compressed
     )
 }
 
 private func formatGB(_ bytes: UInt64) -> String {
-    String(format: "%.1f GB", Double(bytes) / 1_079_241_920.0)
+    String(format: "%.1f GB", Double(bytes) / 1_073_741_824.0)
+}
+
+// MARK: - Dropdown Memory History Graph View
+
+private struct MemorySample {
+    var model: UInt64
+    var system: UInt64
+}
+
+private final class MemoryHistoryGraphView: NSView {
+    private var samples: [MemorySample] = []
+    private var totalBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+    private var isStarting: Bool = false
+    private var isServerRunning: Bool = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        autoresizingMask = [.width]
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        autoresizingMask = [.width]
+    }
+
+    func update(samples: [MemorySample], totalBytes: UInt64, isStarting: Bool, isServerRunning: Bool) {
+        self.samples = samples
+        self.totalBytes = max(totalBytes, 1)
+        self.isStarting = isStarting
+        self.isServerRunning = isServerRunning
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+
+        // Symmetric horizontal insets aligned with standard macOS NSMenuItem margins.
+        let cardRect = bounds.insetBy(dx: 16, dy: 4)
+        guard cardRect.width > 80, cardRect.height > 48 else { return }
+
+        // Adaptive card background + subtle border.
+        let cardPath = NSBezierPath(roundedRect: cardRect, xRadius: 8, yRadius: 8)
+        NSColor.labelColor.withAlphaComponent(0.06).setFill()
+        cardPath.fill()
+        NSColor.separatorColor.withAlphaComponent(0.35).setStroke()
+        cardPath.lineWidth = 0.75
+        cardPath.stroke()
+
+        let legendHeight: CGFloat = 22
+        let innerPadX: CGFloat = 10
+        let plotTopPad: CGFloat = 8
+        let plotRect = NSRect(
+            x: cardRect.minX + innerPadX,
+            y: cardRect.minY + legendHeight + 2,
+            width: cardRect.width - innerPadX * 2,
+            height: cardRect.height - legendHeight - plotTopPad - 4
+        )
+        guard plotRect.width > 20, plotRect.height > 20 else { return }
+
+        // Horizontal gridlines (25%, 50%, 75%, 100%).
+        let gridColor = NSColor.separatorColor.withAlphaComponent(0.30)
+        gridColor.setStroke()
+        for frac in [0.25, 0.50, 0.75, 1.0] {
+            let y = plotRect.minY + plotRect.height * CGFloat(frac)
+            let line = NSBezierPath()
+            line.move(to: NSPoint(x: plotRect.minX, y: y))
+            line.line(to: NSPoint(x: plotRect.maxX, y: y))
+            line.lineWidth = 0.5
+            line.stroke()
+        }
+
+        // Right-aligned Y-axis scale labels (max and 50%).
+        let axisAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular),
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ]
+        let maxLabel = formatGB(totalBytes) as NSString
+        let maxSize = maxLabel.size(withAttributes: axisAttrs)
+        maxLabel.draw(
+            at: NSPoint(x: plotRect.maxX - maxSize.width - 2, y: plotRect.maxY - maxSize.height - 1),
+            withAttributes: axisAttrs
+        )
+        let midLabel = formatGB(totalBytes / 2) as NSString
+        let midSize = midLabel.size(withAttributes: axisAttrs)
+        midLabel.draw(
+            at: NSPoint(x: plotRect.maxX - midSize.width - 2, y: plotRect.midY - midSize.height / 2),
+            withAttributes: axisAttrs
+        )
+
+        let systemColor = NSColor.systemOrange
+        let modelColor = isStarting ? NSColor.systemYellow : NSColor.systemGreen
+
+        if samples.count >= 2 {
+            drawSeries(
+                values: samples.map { Double($0.system) / Double(totalBytes) },
+                in: plotRect,
+                stroke: systemColor,
+                fillAlpha: 0.14
+            )
+            if isServerRunning {
+                drawSeries(
+                    values: samples.map { Double($0.model) / Double(totalBytes) },
+                    in: plotRect,
+                    stroke: modelColor,
+                    fillAlpha: 0.24
+                )
+            }
+        } else if let single = samples.last {
+            let sysRatio = min(max(Double(single.system) / Double(totalBytes), 0), 1)
+            let sysY = plotRect.minY + CGFloat(sysRatio) * plotRect.height
+            let sysLine = NSBezierPath()
+            sysLine.move(to: NSPoint(x: plotRect.minX, y: sysY))
+            sysLine.line(to: NSPoint(x: plotRect.maxX, y: sysY))
+            sysLine.lineWidth = 1.5
+            systemColor.setStroke()
+            sysLine.stroke()
+
+            if isServerRunning {
+                let modRatio = min(max(Double(single.model) / Double(totalBytes), 0), 1)
+                let modY = plotRect.minY + CGFloat(modRatio) * plotRect.height
+                let modLine = NSBezierPath()
+                modLine.move(to: NSPoint(x: plotRect.minX, y: modY))
+                modLine.line(to: NSPoint(x: plotRect.maxX, y: modY))
+                modLine.lineWidth = 1.5
+                modelColor.setStroke()
+                modLine.stroke()
+            }
+        } else {
+            let emptyText = "Collecting memory samples\u{2026}" as NSString
+            let emptySize = emptyText.size(withAttributes: axisAttrs)
+            emptyText.draw(
+                at: NSPoint(x: plotRect.midX - emptySize.width / 2, y: plotRect.midY - emptySize.height / 2),
+                withAttributes: axisAttrs
+            )
+        }
+
+        // Bottom legend strip inside the card (generous clearance, never clipped).
+        let legendY = cardRect.minY + 4
+        let dotSize: CGFloat = 7
+        let legendAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
+            .foregroundColor: NSColor.labelColor.withAlphaComponent(0.85),
+        ]
+
+        let modelText: String
+        if isServerRunning, let last = samples.last {
+            modelText = "Model \(formatGB(last.model))"
+        } else {
+            modelText = "Model \u{2014}"
+        }
+        let sysText: String
+        if let last = samples.last {
+            sysText = "System \(formatGB(last.system))"
+        } else {
+            sysText = "System \u{2014}"
+        }
+
+        var cursorX = plotRect.minX
+        let textH = (modelText as NSString).size(withAttributes: legendAttrs).height
+        let dotY = legendY + (textH - dotSize) / 2
+
+        modelColor.setFill()
+        NSBezierPath(ovalIn: NSRect(x: cursorX, y: dotY, width: dotSize, height: dotSize)).fill()
+        cursorX += dotSize + 5
+        (modelText as NSString).draw(at: NSPoint(x: cursorX, y: legendY), withAttributes: legendAttrs)
+        cursorX += (modelText as NSString).size(withAttributes: legendAttrs).width + 14
+
+        systemColor.setFill()
+        NSBezierPath(ovalIn: NSRect(x: cursorX, y: dotY, width: dotSize, height: dotSize)).fill()
+        cursorX += dotSize + 5
+        (sysText as NSString).draw(at: NSPoint(x: cursorX, y: legendY), withAttributes: legendAttrs)
+    }
+
+    private func drawSeries(values: [Double], in rect: NSRect, stroke: NSColor, fillAlpha: CGFloat) {
+        guard values.count >= 2 else { return }
+        let stepX = rect.width / CGFloat(values.count - 1)
+
+        let linePath = NSBezierPath()
+        let fillPath = NSBezierPath()
+
+        for (i, raw) in values.enumerated() {
+            let ratio = min(max(raw, 0.0), 1.0)
+            let x = rect.minX + CGFloat(i) * stepX
+            let y = rect.minY + CGFloat(ratio) * rect.height
+            let pt = NSPoint(x: x, y: y)
+            if i == 0 {
+                linePath.move(to: pt)
+                fillPath.move(to: NSPoint(x: x, y: rect.minY))
+                fillPath.line(to: pt)
+            } else {
+                linePath.line(to: pt)
+                fillPath.line(to: pt)
+            }
+        }
+
+        fillPath.line(to: NSPoint(x: rect.maxX, y: rect.minY))
+        fillPath.close()
+
+        stroke.withAlphaComponent(fillAlpha).setFill()
+        fillPath.fill()
+
+        stroke.setStroke()
+        linePath.lineWidth = 1.5
+        linePath.lineJoinStyle = .round
+        linePath.stroke()
+    }
 }
 
 enum ServerState: Equatable {
@@ -90,13 +272,11 @@ enum ServerState: Equatable {
 enum ModelProfile: String, CaseIterable {
     case qwen4IQ3XXS = "qwen4-iq3-xxs"
     case qwen4IQ3S = "qwen4-iq3-s"
-    case inkling2Mini = "inkling-2-mini"
 
     var label: String {
         switch self {
         case .qwen4IQ3XXS: return "Qwen4-35B-A3B (IQ3_XXS \u{B7} 14.0 GB \u{B7} Recommended)"
         case .qwen4IQ3S: return "Qwen4-35B-A3B (IQ3_S \u{B7} 15.1 GB)"
-        case .inkling2Mini: return "Inkling-2-Mini (IQ3_S \u{B7} HF Auto)"
         }
     }
 
@@ -104,29 +284,17 @@ enum ModelProfile: String, CaseIterable {
         switch self {
         case .qwen4IQ3XXS: return "Qwen4 XXS"
         case .qwen4IQ3S: return "Qwen4 S"
-        case .inkling2Mini: return "Inkling"
         }
     }
 
     var alias: String {
-        switch self {
-        case .qwen4IQ3XXS, .qwen4IQ3S: return "qwen4-35b-a3b"
-        case .inkling2Mini: return "inkling-2-mini-pi"
-        }
+        return "qwen4-35b-a3b"
     }
 
-    var isQwen4: Bool {
-        switch self {
-        case .qwen4IQ3XXS, .qwen4IQ3S: return true
-        case .inkling2Mini: return false
-        }
-    }
-
-    var ggufFilename: String? {
+    var ggufFilename: String {
         switch self {
         case .qwen4IQ3XXS: return "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
         case .qwen4IQ3S: return "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"
-        case .inkling2Mini: return nil
         }
     }
 }
@@ -160,7 +328,7 @@ private struct ServerMetrics {
     var kvUsedTokens: Int?
 }
 
-final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
+final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let llamaServerPaths = [
         "/opt/homebrew/bin/llama-server",
         "/usr/local/bin/llama-server",
@@ -176,16 +344,10 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
 
     private let totalPhysicalMemory = ProcessInfo.processInfo.physicalMemory
     private let maxMemorySamples = 72 // ~3 minutes at the 2.5 s poll interval
-    private var memorySamples: [(model: UInt64, system: UInt64)] = []
+    private var memorySamples: [MemorySample] = []
     private var showMemoryGraph = true
     private var externalServerPid: Int32?
-
-    // Physical footprint of llama-server via `vmmap --summary` (includes Metal/GPU
-    // buffers, unlike proc_pidinfo resident_size which undercounts mmap/Metal memory).
-    private var lastModelFootprintBytes: UInt64?
-    private var footprintPid: Int32?
-    private var footprintInFlight = false
-    private var lastFootprintSample = Date.distantPast
+    private var externalPidLookupInFlight = false
 
     // Live metrics from llama-server /metrics (requires --metrics on the server).
     private var metrics = ServerMetrics()
@@ -195,6 +357,7 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
     private var autoRestartAttempts = 0
     private var lastLaunchDate = Date.distantPast
 
+    private var memoryGraphView: MemoryHistoryGraphView!
     private var modelMemoryItem: NSMenuItem!
     private var systemMemoryItem: NSMenuItem!
     private var graphToggleItem: NSMenuItem!
@@ -254,6 +417,7 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
         loadPreferences()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         setupMenu()
+        sampleMemory()
         updateUI()
         checkHealth()
 
@@ -300,6 +464,7 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupMenu() {
         let menu = NSMenu()
+        menu.delegate = self
 
         statusMenuItem = NSMenuItem(title: "Status: Checking...", action: nil, keyEquivalent: "")
         statusMenuItem.isEnabled = false
@@ -393,6 +558,11 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
         memoryHeader.isEnabled = false
         menu.addItem(memoryHeader)
 
+        memoryGraphView = MemoryHistoryGraphView(frame: NSRect(x: 0, y: 0, width: 340, height: 120))
+        let graphMenuItem = NSMenuItem()
+        graphMenuItem.view = memoryGraphView
+        menu.addItem(graphMenuItem)
+
         modelMemoryItem = NSMenuItem(title: "Model memory: \u{2014}", action: nil, keyEquivalent: "")
         modelMemoryItem.isEnabled = false
         menu.addItem(modelMemoryItem)
@@ -448,6 +618,11 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
         updateStatusBarImage()
     }
 
+    func menuWillOpen(_ menu: NSMenu) {
+        sampleMemory()
+        updateUI()
+    }
+
     private func updateUI() {
         switch state {
         case .stopped:
@@ -468,15 +643,9 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
             toggleMenuItem.isEnabled = true
         }
 
-        refreshButtonTitle()
-
-        if selectedModel.isQwen4 {
-            let ngramNote = resolveQwen4NgramPath() != nil ? "SSD mmap+lazy" : "n-gram missing"
-            let mtpNote = enableMtp ? " \u{B7} MTP on" : ""
-            detailMenuItem.title = "Mode: \(ngramNote)\(mtpNote) \u{B7} alias: \(selectedModel.alias)"
-        } else {
-            detailMenuItem.title = "Mode: HF cache \u{B7} alias: \(selectedModel.alias)"
-        }
+        let ngramNote = resolveQwen4NgramPath() != nil ? "SSD mmap+lazy" : "n-gram missing"
+        let mtpNote = enableMtp ? " \u{B7} MTP on" : ""
+        detailMenuItem.title = "Mode: \(ngramNote)\(mtpNote) \u{B7} alias: \(selectedModel.alias)"
 
         for (profile, item) in modelItems {
             item.state = (selectedModel == profile) ? .on : .off
@@ -485,24 +654,28 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
             item.state = (selectedPreset == preset) ? .on : .off
         }
         mtpMenuItem.state = enableMtp ? .on : .off
-        mtpMenuItem.isEnabled = selectedModel.isQwen4
         graphToggleItem.state = showMemoryGraph ? .on : .off
         portMenuItem.title = "Port: \(port)"
         launchAtLoginItem.state = isLaunchAtLoginEnabled() ? .on : .off
 
         if state == .stopped {
-            memorySamples.removeAll()
             externalServerPid = nil
-            lastModelFootprintBytes = nil
-            footprintPid = nil
-            lastFootprintSample = Date.distantPast
             metrics = ServerMetrics()
             modelMemoryItem.title = "Model memory: \u{2014}"
-            systemMemoryItem.title = "System memory: \u{2014}"
             metricsItem.title = "Throughput: \u{2014}"
             contextItem.title = "KV context: \u{2014}"
         }
+        updateMemoryGraphView()
         updateStatusBarImage()
+    }
+
+    private func updateMemoryGraphView() {
+        memoryGraphView?.update(
+            samples: memorySamples,
+            totalBytes: totalPhysicalMemory,
+            isStarting: state == .starting,
+            isServerRunning: state != .stopped
+        )
     }
 
     private func pollTimerFired() {
@@ -513,46 +686,43 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Memory sampling & graphs
 
-    private func pidListeningOnPort() -> Int32? {
-        return runWithTimeout(seconds: 3) {
-            let lsof = Process()
-            lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-            lsof.arguments = ["-tiTCP:\(self.port)", "-sTCP:LISTEN"]
-            let pipe = Pipe()
-            lsof.standardOutput = pipe
-            do {
-                try lsof.run()
-            } catch {
-                return nil
-            }
-            lsof.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            guard let output = String(data: data, encoding: .utf8) else { return nil }
-            for line in output.split(separator: "\n") {
-                if let pid = Int32(line.trimmingCharacters(in: .whitespaces)) {
-                    return pid
-                }
-            }
+    private func queryPidListeningOnPortSync(port: Int) -> Int32? {
+        let lsof = Process()
+        lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        lsof.arguments = ["-tiTCP:\(port)", "-sTCP:LISTEN"]
+        let pipe = Pipe()
+        lsof.standardOutput = pipe
+        lsof.standardError = FileHandle.nullDevice
+        do {
+            try lsof.run()
+        } catch {
             return nil
         }
+        lsof.waitUntilExit()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        guard let output = String(data: data, encoding: .utf8) else { return nil }
+        for line in output.split(separator: "\n") {
+            if let pid = Int32(line.trimmingCharacters(in: .whitespaces)) {
+                return pid
+            }
+        }
+        return nil
     }
 
-    /// Runs `body` on a background queue with a wall-clock timeout; returns nil if
-    /// the body does not finish in time. Never blocks the main thread.
-    private func runWithTimeout<T>(seconds: TimeInterval, body: @escaping () -> T?) -> T? {
-        let semaphore = DispatchSemaphore(value: 0)
-        let box = NSLock()
-        var result: T?
-        DispatchQueue.global(qos: .utility).async {
-            result = body()
-            semaphore.signal()
+    private func resolveExternalPidAsync() {
+        guard !externalPidLookupInFlight else { return }
+        externalPidLookupInFlight = true
+        let targetPort = port
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let pid = self?.queryPidListeningOnPortSync(port: targetPort)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.externalPidLookupInFlight = false
+                if self.port == targetPort, self.state == .runningExternal {
+                    self.externalServerPid = pid
+                }
+            }
         }
-        if semaphore.wait(timeout: .now() + seconds) == .timedOut {
-            return nil
-        }
-        box.lock()
-        defer { box.unlock() }
-        return result
     }
 
     private func currentServerPid() -> Int32? {
@@ -560,99 +730,26 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
             return proc.processIdentifier
         }
         if state == .runningExternal {
-            if externalServerPid == nil {
-                externalServerPid = pidListeningOnPort()
+            if let pid = externalServerPid, kill(pid, 0) == 0 {
+                return pid
             }
-            return externalServerPid
+            externalServerPid = nil
+            resolveExternalPidAsync()
+            return nil
         }
         externalServerPid = nil
         return nil
     }
 
-    /// Runs `vmmap --summary <pid>` in the background and parses the physical footprint.
-    private func sampleFootprintAsync(pid: Int32) {
-        guard !footprintInFlight else { return }
-        footprintInFlight = true
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            var bytes: UInt64?
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/vmmap")
-            proc.arguments = ["--summary", String(pid)]
-            let pipe = Pipe()
-            proc.standardOutput = pipe
-            proc.standardError = FileHandle.nullDevice
-            do {
-                try proc.run()
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                proc.waitUntilExit()
-                let text = String(data: data, encoding: .utf8) ?? ""
-                for line in text.split(separator: "\n") {
-                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    guard trimmed.hasPrefix("Physical footprint:") else { continue }
-                    let token = trimmed.dropFirst("Physical footprint:".count)
-                        .trimmingCharacters(in: .whitespaces)
-                    var num = ""
-                    var unit: Character = " "
-                    for ch in token {
-                        if ch.isNumber || ch == "." {
-                            num.append(ch)
-                        } else {
-                            unit = ch
-                            break
-                        }
-                    }
-                    if let value = Double(num) {
-                        let mult: Double
-                        switch unit {
-                        case "T": mult = 1_099_511_627_776
-                        case "G": mult = 1_073_741_824
-                        case "M": mult = 1_048_576
-                        case "K": mult = 1024
-                        default: mult = 1
-                        }
-                        bytes = UInt64(value * mult)
-                    }
-                    break
-                }
-            } catch {
-                bytes = nil
-            }
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.footprintInFlight = false
-                if let b = bytes {
-                    self.footprintPid = pid
-                    self.lastModelFootprintBytes = b
-                }
-            }
-        }
-    }
-
     private func sampleMemory() {
-        let pid = currentServerPid()
-
         guard let sys = systemMemory() else { return }
 
-        if let pid = pid,
-           Date().timeIntervalSince(lastFootprintSample) >= 10 {
-            lastFootprintSample = Date()
-            sampleFootprintAsync(pid: pid)
-        }
+        let pid = currentServerPid()
+        let modelBytes: UInt64? = pid.flatMap { processMemoryBytes(pid: $0) }
 
-        var modelBytes: UInt64?
-        if let pid = pid {
-            if footprintPid == pid, let fp = lastModelFootprintBytes {
-                modelBytes = fp
-            } else {
-                modelBytes = residentMemoryBytes(pid: pid)
-            }
-        }
-
-        if let m = modelBytes {
-            memorySamples.append((model: m, system: sys.usedBytes))
-            if memorySamples.count > maxMemorySamples {
-                memorySamples.removeFirst(memorySamples.count - maxMemorySamples)
-            }
+        memorySamples.append(MemorySample(model: modelBytes ?? 0, system: sys.usedBytes))
+        if memorySamples.count > maxMemorySamples {
+            memorySamples.removeFirst(memorySamples.count - maxMemorySamples)
         }
 
         let memPressure = sys.usedBytes * 100 / max(sys.totalBytes, 1) >= 85
@@ -668,24 +765,25 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
         let warn = memPressure ? " \u{26A0}\u{FE0F} high pressure" : ""
         systemMemoryItem.title = "System: \(formatGB(sys.usedBytes)) used \u{B7} \(formatGB(sys.availableBytes)) free \u{B7} \(formatGB(sys.compressedBytes)) compressed\(warn)"
 
+        updateMemoryGraphView()
         updateStatusBarImage()
     }
 
     /// Base status title without the memory suffix.
     private func baseStateTitle() -> String {
         switch state {
-        case .stopped: return "\u{25CB} LLM"
+        case .stopped: return "\u{25CB} Qwen4"
         case .starting: return "\u{25D0} \(selectedModel.shortLabel)"
         case .runningManaged: return "\u{25CF} \(selectedModel.shortLabel)"
-        case .runningExternal: return "\u{25CF} LLM"
+        case .runningExternal: return "\u{25CF} Qwen4"
         }
     }
 
-    /// Menu bar title, e.g. "\u{25CF} Qwen4 XXS \u{B7} 10.5 GB".
+    /// Menu bar title, e.g. "\u{25CF} Qwen4 XXS \u{B7} 14.0 GB".
     private func refreshButtonTitle() {
         guard let button = statusItem?.button else { return }
         var title = baseStateTitle()
-        if let last = memorySamples.last {
+        if state != .stopped, let last = memorySamples.last, last.model > 0 {
             title += " \u{B7} " + formatGB(last.model)
         }
         button.title = title
@@ -694,7 +792,7 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
     private func updateStatusBarImage() {
         guard let button = statusItem?.button else { return }
         refreshButtonTitle()
-        if !showMemoryGraph || memorySamples.isEmpty {
+        if state == .stopped || !showMemoryGraph || memorySamples.isEmpty {
             button.image = nil
             return
         }
@@ -958,73 +1056,48 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func buildServerArguments() -> Result<[String], NSError> {
-        var args: [String] = []
+        let filename = selectedModel.ggufFilename
+        let modelPath = (qwen4ModelsDir as NSString).appendingPathComponent(filename)
+        guard FileManager.default.fileExists(atPath: modelPath) else {
+            let quantFlag = (selectedModel == .qwen4IQ3XXS) ? "iq3_xxs" : "iq3_s"
+            let msg = "Missing \(filename). Run: ./scripts/download_qwen4.sh --quant \(quantFlag)"
+            return .failure(NSError(domain: "LocalLLMToggle", code: 1, userInfo: [NSLocalizedDescriptionKey: msg]))
+        }
+        guard let ngramPath = resolveQwen4NgramPath() else {
+            let msg = "Missing Qwen4 n-gram shard in \(qwen4ModelsDir)/ngram/. Run: ./scripts/download_qwen4.sh"
+            return .failure(NSError(domain: "LocalLLMToggle", code: 2, userInfo: [NSLocalizedDescriptionKey: msg]))
+        }
 
-        if selectedModel.isQwen4, let filename = selectedModel.ggufFilename {
-            let modelPath = (qwen4ModelsDir as NSString).appendingPathComponent(filename)
-            guard FileManager.default.fileExists(atPath: modelPath) else {
-                let quantFlag = (selectedModel == .qwen4IQ3XXS) ? "iq3_xxs" : "iq3_s"
-                let msg = "Missing \(filename). Run: ./scripts/download_qwen4.sh --quant \(quantFlag)"
-                return .failure(NSError(domain: "LocalLLMToggle", code: 1, userInfo: [NSLocalizedDescriptionKey: msg]))
-            }
-            guard let ngramPath = resolveQwen4NgramPath() else {
-                let msg = "Missing Qwen4 n-gram shard in \(qwen4ModelsDir)/ngram/. Run: ./scripts/download_qwen4.sh"
-                return .failure(NSError(domain: "LocalLLMToggle", code: 2, userInfo: [NSLocalizedDescriptionKey: msg]))
-            }
+        var args: [String] = [
+            "-m", modelPath,
+            "--ple", ngramPath,
+            "--load-mode", "mmap",
+            "--lazy-mode", "on",
+            "-ngl", "99",
+            "-fa", "on",
+            "-c", String(selectedPreset.rawValue),
+            "-ctk", "q4_0",
+            "-ctv", "q4_0",
+            "-ub", "128",
+            "-b", "512",
+            "-np", "1",
+            "--jinja",
+            "--no-mmproj",
+            "--no-reasoning-preserve",
+            "--reasoning-effort", "high",
+            "--temp", "1.0",
+            "--top-p", "0.95",
+            "--top-k", "20",
+            "--alias", selectedModel.alias,
+            "--metrics",
+            "--host", "127.0.0.1",
+            "--port", String(port),
+        ]
 
+        if enableMtp {
             args.append(contentsOf: [
-                "-m", modelPath,
-                "--ple", ngramPath,
-                "--load-mode", "mmap",
-                "--lazy-mode", "on",
-                "-ngl", "99",
-                "-fa", "on",
-                "-c", String(selectedPreset.rawValue),
-                "-ctk", "q4_0",
-                "-ctv", "q4_0",
-                "-ub", "128",
-                "-b", "512",
-                "-np", "1",
-                "--jinja",
-                "--no-mmproj",
-                "--no-reasoning-preserve",
-                "--reasoning-effort", "high",
-                "--temp", "1.0",
-                "--top-p", "0.95",
-                "--top-k", "20",
-                "--alias", selectedModel.alias,
-                "--metrics",
-                "--host", "127.0.0.1",
-                "--port", String(port),
-            ])
-
-            if enableMtp {
-                args.append(contentsOf: [
-                    "--spec-type", "draft-mtp",
-                    "--spec-draft-n-max", "2",
-                ])
-            }
-        } else {
-            args.append(contentsOf: [
-                "-hf", "metazero/Inkling-2-Mini-pi-adapted-GSQ-RCO-GGUF:IQ3_S",
-                "-fa", "on",
-                "-c", String(selectedPreset.rawValue),
-                "-ctk", "q4_0",
-                "-ctv", "q4_0",
-                "-ub", "128",
-                "-b", "512",
-                "-np", "1",
-                "--jinja",
-                "--no-mmproj",
-                "--no-reasoning-preserve",
-                "--chat-template-kwargs", "{\"reasoning_effort\":\"high\"}",
-                "--temp", "0.8",
-                "--top-p", "1.0",
-                "--min-p", "0.05",
-                "--alias", selectedModel.alias,
-                "--metrics",
-                "--host", "127.0.0.1",
-                "--port", String(port),
+                "--spec-type", "draft-mtp",
+                "--spec-draft-n-max", "2",
             ])
         }
 
@@ -1044,7 +1117,7 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func startServer() {
+    private func startServer(isAutoRestart: Bool = false) {
         guard let llamaServerPath = resolveLlamaServerPath() else {
             lastErrorMessage = "Error: llama-server not found (brew install llama.cpp)"
             writeLogMessage("[\(Date())] \(lastErrorMessage!)")
@@ -1083,7 +1156,10 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         lastLaunchDate = Date()
-        autoRestartAttempts = 0
+        autoRestartEnabled = true
+        if !isAutoRestart {
+            autoRestartAttempts = 0
+        }
 
         proc.terminationHandler = { [weak self] _ in
             DispatchQueue.main.async {
@@ -1141,7 +1217,7 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + backoff) { [weak self] in
             guard let self = self else { return }
             guard self.autoRestartEnabled, self.state == .starting else { return }
-            self.startServer()
+            self.startServer(isAutoRestart: true)
         }
     }
 
@@ -1159,22 +1235,25 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate {
 
     /// Stops an externally started server: SIGTERM, verify, escalate to SIGKILL.
     private func stopExternalServerOnPort() {
-        guard let pids = pidListeningOnPort(), pids != 0 else { return }
-
-        kill(pids, SIGTERM)
+        let targetPort = port
+        let cachedPid = externalServerPid
+        externalServerPid = nil
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
+            guard let pid = cachedPid ?? self.queryPidListeningOnPortSync(port: targetPort), pid != 0 else { return }
+            kill(pid, SIGTERM)
+
             // Verify termination for up to 3 s.
             for _ in 0..<15 {
                 Thread.sleep(forTimeInterval: 0.2)
-                if self.pidListeningOnPort() == nil {
+                if self.queryPidListeningOnPortSync(port: targetPort) == nil {
                     return
                 }
             }
             // Still listening: escalate.
-            if let pid = self.pidListeningOnPort() {
-                kill(pid, SIGKILL)
+            if let remainingPid = self.queryPidListeningOnPortSync(port: targetPort) {
+                kill(remainingPid, SIGKILL)
             }
         }
     }

@@ -6,7 +6,7 @@ APP_DIR="$SCRIPT_DIR/LocalLLMToggle.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 
-rm -rf "$APP_DIR" "$SCRIPT_DIR/InklingToggle.app"
+rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR"
 
 swiftc -O -framework Cocoa \
