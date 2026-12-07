@@ -2,18 +2,46 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP_DIR="$SCRIPT_DIR/LocalLLMToggle.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
+RESOURCES_DIR="$CONTENTS_DIR/Resources"
+
+APP_VERSION=""
+if [[ -f "$REPO_ROOT/VERSION" ]]; then
+  APP_VERSION="$(tr -d '[:space:]' < "$REPO_ROOT/VERSION")"
+fi
+APP_VERSION="${APP_VERSION:-1.0.0}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --version)
+      APP_VERSION="${2:-}"
+      APP_VERSION="${APP_VERSION#v}"
+      shift 2
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      echo "Usage: $0 [--version <X.Y.Z>]" >&2
+      exit 2
+      ;;
+  esac
+done
 
 rm -rf "$APP_DIR"
-mkdir -p "$MACOS_DIR"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 swiftc -O -framework Cocoa \
   "$SCRIPT_DIR/LocalLLMToggle.swift" \
   -o "$MACOS_DIR/LocalLLMToggle"
 
-cat <<'EOF' > "$CONTENTS_DIR/Info.plist"
+if [[ -f "$REPO_ROOT/scripts/download_qwen4.sh" ]]; then
+  cp "$REPO_ROOT/scripts/download_qwen4.sh" "$RESOURCES_DIR/download_qwen4.sh"
+  chmod +x "$RESOURCES_DIR/download_qwen4.sh"
+fi
+
+cat <<EOF > "$CONTENTS_DIR/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -27,9 +55,11 @@ cat <<'EOF' > "$CONTENTS_DIR/Info.plist"
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>${APP_VERSION}</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
   <key>LSUIElement</key>
   <true/>
 </dict>
@@ -37,4 +67,4 @@ cat <<'EOF' > "$CONTENTS_DIR/Info.plist"
 EOF
 
 codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
-echo "Built: $APP_DIR"
+echo "Built: $APP_DIR (v${APP_VERSION})"

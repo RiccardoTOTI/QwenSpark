@@ -339,13 +339,13 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let defaultsModelKey = "LocalLLMToggle.selectedModel"
     private let defaultsContextKey = "LocalLLMToggle.selectedContext"
     private let defaultsMtpKey = "LocalLLMToggle.enableMtp"
-    private let defaultsGraphKey = "LocalLLMToggle.showMemoryGraph"
+    private let defaultsTokInBarKey = "LocalLLMToggle.showAvgTokensInMenuBar"
     private let defaultsPortKey = "LocalLLMToggle.port"
 
     private let totalPhysicalMemory = ProcessInfo.processInfo.physicalMemory
     private let maxMemorySamples = 72 // ~3 minutes at the 2.5 s poll interval
     private var memorySamples: [MemorySample] = []
-    private var showMemoryGraph = true
+    private var showAvgTokensInMenuBar = true
     private var externalServerPid: Int32?
     private var externalPidLookupInFlight = false
 
@@ -360,7 +360,7 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var memoryGraphView: MemoryHistoryGraphView!
     private var modelMemoryItem: NSMenuItem!
     private var systemMemoryItem: NSMenuItem!
-    private var graphToggleItem: NSMenuItem!
+    private var avgTokensToggleItem: NSMenuItem!
     private var metricsItem: NSMenuItem!
     private var contextItem: NSMenuItem!
     private var portMenuItem: NSMenuItem!
@@ -444,8 +444,8 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             selectedPreset = parsedCtx
         }
         enableMtp = defaults.bool(forKey: defaultsMtpKey)
-        if defaults.object(forKey: defaultsGraphKey) != nil {
-            showMemoryGraph = defaults.bool(forKey: defaultsGraphKey)
+        if defaults.object(forKey: defaultsTokInBarKey) != nil {
+            showAvgTokensInMenuBar = defaults.bool(forKey: defaultsTokInBarKey)
         }
         let storedPort = defaults.integer(forKey: defaultsPortKey)
         if storedPort >= 1024, storedPort <= 65535 {
@@ -458,7 +458,7 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         defaults.set(selectedModel.rawValue, forKey: defaultsModelKey)
         defaults.set(selectedPreset.rawValue, forKey: defaultsContextKey)
         defaults.set(enableMtp, forKey: defaultsMtpKey)
-        defaults.set(showMemoryGraph, forKey: defaultsGraphKey)
+        defaults.set(showAvgTokensInMenuBar, forKey: defaultsTokInBarKey)
         defaults.set(port, forKey: defaultsPortKey)
     }
 
@@ -571,13 +571,13 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         systemMemoryItem.isEnabled = false
         menu.addItem(systemMemoryItem)
 
-        graphToggleItem = NSMenuItem(
-            title: "Show Memory Graph in Menu Bar",
-            action: #selector(toggleMemoryGraph),
+        avgTokensToggleItem = NSMenuItem(
+            title: "Show Avg tok/s in Menu Bar",
+            action: #selector(toggleAvgTokensInMenuBar),
             keyEquivalent: ""
         )
-        graphToggleItem.target = self
-        menu.addItem(graphToggleItem)
+        avgTokensToggleItem.target = self
+        menu.addItem(avgTokensToggleItem)
 
         menu.addItem(.separator())
 
@@ -588,6 +588,14 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         )
         openLogItem.target = self
         menu.addItem(openLogItem)
+
+        let downloadWeightsItem = NSMenuItem(
+            title: "Download Qwen4 Weights\u{2026}",
+            action: #selector(downloadQwen4Weights),
+            keyEquivalent: ""
+        )
+        downloadWeightsItem.target = self
+        menu.addItem(downloadWeightsItem)
 
         let openModelsDirItem = NSMenuItem(
             title: "Open Models Folder",
@@ -654,7 +662,7 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             item.state = (selectedPreset == preset) ? .on : .off
         }
         mtpMenuItem.state = enableMtp ? .on : .off
-        graphToggleItem.state = showMemoryGraph ? .on : .off
+        avgTokensToggleItem.state = showAvgTokensInMenuBar ? .on : .off
         portMenuItem.title = "Port: \(port)"
         launchAtLoginItem.state = isLaunchAtLoginEnabled() ? .on : .off
 
@@ -779,74 +787,31 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
     }
 
-    /// Menu bar title, e.g. "\u{25CF} Qwen4 XXS \u{B7} 14.0 GB".
+    /// Menu bar title, e.g. "\u{25CF} Qwen4 XXS \u{B7} 14.0 GB \u{B7} 45.2 tok/s".
     private func refreshButtonTitle() {
         guard let button = statusItem?.button else { return }
         var title = baseStateTitle()
-        if state != .stopped, let last = memorySamples.last, last.model > 0 {
-            title += " \u{B7} " + formatGB(last.model)
+        if state != .stopped {
+            if let last = memorySamples.last, last.model > 0 {
+                title += " \u{B7} " + formatGB(last.model)
+            }
+            if showAvgTokensInMenuBar, let avgTok = metrics.predictedTokensPerSecond {
+                title += String(format: " \u{B7} %.1f tok/s", avgTok)
+            }
         }
         button.title = title
+        button.image = nil
     }
 
     private func updateStatusBarImage() {
-        guard let button = statusItem?.button else { return }
         refreshButtonTitle()
-        if state == .stopped || !showMemoryGraph || memorySamples.isEmpty {
-            button.image = nil
-            return
-        }
-        button.image = sparklineImage()
-        button.imagePosition = .imageRight
     }
 
-    /// Compact filled-bar chart of model memory usage drawn into the menu bar.
-    private func sparklineImage() -> NSImage {
-        let width: CGFloat = 52
-        let height: CGFloat = 16
-        let image = NSImage(size: NSSize(width: width, height: height))
-        image.lockFocus()
-
-        let rect = NSRect(x: 0, y: 0, width: width, height: height).insetBy(dx: 1.5, dy: 2)
-        let denom = Double(totalPhysicalMemory)
-        let bars = Array(memorySamples.suffix(18))
-        let count = bars.count
-        guard count > 0 else {
-            image.unlockFocus()
-            return image
-        }
-
-        // Baseline
-        let base = NSBezierPath()
-        base.move(to: NSPoint(x: rect.minX, y: rect.minY))
-        base.line(to: NSPoint(x: rect.maxX, y: rect.minY))
-        base.lineWidth = 0.5
-        NSColor.secondaryLabelColor.setStroke()
-        base.stroke()
-
-        let slot = rect.width / CGFloat(count)
-        let barWidth = max(slot - 1.0, 1.5)
-        let barColor = (state == .starting) ? NSColor.systemOrange : NSColor.systemGreen
-
-        for (i, sample) in bars.enumerated() {
-            let ratio = min(Double(sample.model) / denom, 1.0)
-            let h = max(CGFloat(ratio) * rect.height, 1.5)
-            let x = rect.minX + CGFloat(i) * slot
-            let barRect = NSRect(x: x, y: rect.minY, width: barWidth, height: h)
-            let path = NSBezierPath(roundedRect: barRect, xRadius: 1.0, yRadius: 1.0)
-            barColor.withAlphaComponent(0.9).setFill()
-            path.fill()
-        }
-
-        image.unlockFocus()
-        return image
-    }
-
-    @objc private func toggleMemoryGraph() {
-        showMemoryGraph.toggle()
+    @objc private func toggleAvgTokensInMenuBar() {
+        showAvgTokensInMenuBar.toggle()
         savePreferences()
-        graphToggleItem.state = showMemoryGraph ? .on : .off
-        updateStatusBarImage()
+        avgTokensToggleItem.state = showAvgTokensInMenuBar ? .on : .off
+        refreshButtonTitle()
     }
 
     // MARK: - Live metrics (llama-server /metrics, requires --metrics flag)
@@ -868,6 +833,7 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             DispatchQueue.main.async {
                 self.metrics = parsed
                 self.updateMetricsLabels()
+                self.refreshButtonTitle()
             }
         }.resume()
     }
@@ -1302,6 +1268,78 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             writeLogMessage("No log entries yet.")
         }
         NSWorkspace.shared.open(URL(fileURLWithPath: logPath))
+    }
+
+    @objc private func downloadQwen4Weights() {
+        guard let scriptPath = Bundle.main.path(forResource: "download_qwen4", ofType: "sh") else {
+            NSApp.activate(ignoringOtherApps: true)
+            let errAlert = NSAlert()
+            errAlert.messageText = "Download script not found"
+            errAlert.informativeText = "Reinstall LocalLLMToggle.app or run ./scripts/download_qwen4.sh manually."
+            errAlert.runModal()
+            return
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Download Qwen4-35B-A3B Weights"
+        alert.informativeText = "Choose quantization and n-gram PLE precision. Downloads run in Terminal via the Hugging Face CLI (hf) into:\n\(qwen4ModelsDir)"
+        alert.addButton(withTitle: "Download in Terminal")
+        alert.addButton(withTitle: "Cancel")
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 68))
+
+        let quantLabel = NSTextField(labelWithString: "Quantization:")
+        quantLabel.frame = NSRect(x: 0, y: 42, width: 95, height: 20)
+        container.addSubview(quantLabel)
+
+        let quantPopup = NSPopUpButton(frame: NSRect(x: 98, y: 38, width: 222, height: 26), pullsDown: false)
+        quantPopup.addItems(withTitles: [
+            "IQ3_XXS (14.0 GB \u{B7} Recommended)",
+            "IQ3_S (15.1 GB)",
+        ])
+        quantPopup.selectItem(at: selectedModel == .qwen4IQ3S ? 1 : 0)
+        container.addSubview(quantPopup)
+
+        let ngramLabel = NSTextField(labelWithString: "N-gram PLE:")
+        ngramLabel.frame = NSRect(x: 0, y: 10, width: 95, height: 20)
+        container.addSubview(ngramLabel)
+
+        let ngramPopup = NSPopUpButton(frame: NSRect(x: 98, y: 6, width: 222, height: 26), pullsDown: false)
+        ngramPopup.addItems(withTitles: [
+            "BF16 (41.0 GB disk \u{B7} 0 GB VRAM)",
+            "Q8_0 (21.8 GB disk \u{B7} 0 GB VRAM)",
+        ])
+        ngramPopup.selectItem(at: 0)
+        container.addSubview(ngramPopup)
+
+        alert.accessoryView = container
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let quantArg = quantPopup.indexOfSelectedItem == 1 ? "iq3_s" : "iq3_xxs"
+        let ngramArg = ngramPopup.indexOfSelectedItem == 1 ? "q8_0" : "bf16"
+
+        let commandPath = "/tmp/local-llm-download-qwen4.command"
+        let escapedScript = scriptPath.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedDir = qwen4ModelsDir.replacingOccurrences(of: "'", with: "'\\''")
+        let scriptContent = """
+        #!/usr/bin/env bash
+        set -euo pipefail
+        export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+        echo "=== LocalLLM Toggle: Downloading Qwen4-35B-A3B (\(quantArg) + \(ngramArg)) ==="
+        '\(escapedScript)' --quant '\(quantArg)' --ngram '\(ngramArg)' --dir '\(escapedDir)'
+        echo ""
+        echo "Download finished. You can close this window and start Qwen4 from LocalLLM Toggle."
+        """
+
+        do {
+            try scriptContent.write(toFile: commandPath, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: commandPath)
+            NSWorkspace.shared.open(URL(fileURLWithPath: commandPath))
+        } catch {
+            lastErrorMessage = "Failed to launch downloader: \(error.localizedDescription)"
+            updateUI()
+        }
     }
 
     @objc private func openModelsFolder() {
