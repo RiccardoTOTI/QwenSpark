@@ -3,8 +3,8 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "local-llm-macos"
-version = "1.1.0"
-description = "Apple Silicon Qwen4-35B-A3B local LLM inference toolkit (llama.cpp menu bar toggle, pi harness config, and coding benchmarks)"
+name = "qwenspark"
+version = "2.0.0"
+description = "QwenSpark — Apple Silicon Qwen4-35B-A3B menu bar control center, llama.cpp SSD streaming setup, and coding benchmarks"
 requires-python = ">=3.11"
 dependencies = []

@@ -13,8 +13,8 @@ usage() {
   cat <<'EOF'
 Usage: ./install.sh [options]
 
-Installs and configures LocalLLM Toggle for Qwen4-35B-A3B (llama.cpp on Apple Silicon),
-pi harness, LocalLLMToggle.app in /Applications, local provider registration,
+Installs and configures QwenSpark for Qwen4-35B-A3B (llama.cpp on Apple Silicon),
+pi harness, QwenSpark.app in /Applications, local provider registration,
 and calibrated auto-compaction.
 
 Options:
@@ -226,9 +226,9 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Step 4: Build LocalLLMToggle.app and install to /Applications
+# Step 4: Build QwenSpark.app and install to /Applications
 # ---------------------------------------------------------------------------
-log "Step 4/6: Building LocalLLMToggle.app and installing to /Applications"
+log "Step 4/6: Building QwenSpark.app and installing to /Applications"
 
 if ! command -v swiftc >/dev/null 2>&1; then
   echo "swiftc not found. Install Xcode Command Line Tools first: xcode-select --install" >&2
@@ -238,29 +238,29 @@ fi
 run_cmd chmod +x "$SCRIPT_DIR/macos_menubar/build.sh" "$SCRIPT_DIR/scripts/download_qwen4.sh"
 run_cmd "$SCRIPT_DIR/macos_menubar/build.sh"
 
-# Stop any running LocalLLMToggle instance before replacing.
+# Stop any running QwenSpark (or legacy LocalLLMToggle) instance before replacing.
 if [[ "$DRY_RUN" -eq 0 ]]; then
   while IFS= read -r pid; do
     [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
-  done < <(ps -eo pid=,comm= | awk '/LocalLLMToggle$/ {print $1}')
+  done < <(ps -eo pid=,comm= | awk '/(QwenSpark|LocalLLMToggle)$/ {print $1}')
   sleep 0.5
 fi
 
-run_cmd rm -rf /Applications/LocalLLMToggle.app
-run_cmd cp -R "$SCRIPT_DIR/macos_menubar/LocalLLMToggle.app" /Applications/LocalLLMToggle.app
+run_cmd rm -rf /Applications/QwenSpark.app /Applications/LocalLLMToggle.app
+run_cmd cp -R "$SCRIPT_DIR/macos_menubar/QwenSpark.app" /Applications/QwenSpark.app
 
 # Ensure the copied app is not quarantined and keeps a valid (ad-hoc) signature,
 # so it can launch without Gatekeeper prompts or TCC issues.
 if [[ "$DRY_RUN" -eq 0 ]]; then
-  xattr -dr com.apple.quarantine /Applications/LocalLLMToggle.app 2>/dev/null || true
-  codesign --force --deep --sign - /Applications/LocalLLMToggle.app 2>/dev/null || \
+  xattr -dr com.apple.quarantine /Applications/QwenSpark.app 2>/dev/null || true
+  codesign --force --deep --sign - /Applications/QwenSpark.app 2>/dev/null || \
     echo "Warning: ad-hoc codesign failed; the app may need 'codesign --force -s -' manually."
 fi
 
 # Pre-configure menu bar app defaults to match installer flags
 if [[ "$DRY_RUN" -eq 0 ]]; then
-  defaults write local.llm.toggle LocalLLMToggle.selectedModel -string "$MODEL_PRESET"
-  defaults write local.llm.toggle LocalLLMToggle.selectedContext -int "$CTX_WINDOW"
+  defaults write com.riccardototi.qwenspark QwenSpark.selectedModel -string "$MODEL_PRESET"
+  defaults write com.riccardototi.qwenspark QwenSpark.selectedContext -int "$CTX_WINDOW"
 fi
 
 if [[ "$DOWNLOAD_MODEL" -eq 1 && -n "$QWEN4_QUANT" ]]; then
@@ -272,7 +272,7 @@ if [[ "$DOWNLOAD_MODEL" -eq 1 && -n "$QWEN4_QUANT" ]]; then
   fi
 fi
 
-run_cmd open /Applications/LocalLLMToggle.app
+run_cmd open /Applications/QwenSpark.app
 
 # ---------------------------------------------------------------------------
 # Step 5: Register local llama-cpp provider in ~/.pi/agent/models.json
@@ -371,7 +371,7 @@ cat <<EOF
 Done! Summary:
   - llama-server:    $(command -v llama-server 2>/dev/null || echo "planned via brew")
   - pi harness:      $(command -v pi 2>/dev/null || echo "planned via npm")
-  - Menu bar app:    /Applications/LocalLLMToggle.app (default: ${MODEL_PRESET}, ${CTX_LABEL})
+  - Menu bar app:    /Applications/QwenSpark.app (default: ${MODEL_PRESET}, ${CTX_LABEL})
   - Provider config: $MODELS_FILE (qwen4-35b-a3b, contextWindow=${CTX_WINDOW})
   - Compaction:      $SETTINGS_FILE (reserveTokens=${RESERVE_TOKENS}, keepRecentTokens=${KEEP_RECENT_TOKENS})
 

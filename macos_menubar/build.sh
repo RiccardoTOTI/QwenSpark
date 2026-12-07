@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-APP_DIR="$SCRIPT_DIR/LocalLLMToggle.app"
+APP_DIR="$SCRIPT_DIR/QwenSpark.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
@@ -12,7 +12,7 @@ APP_VERSION=""
 if [[ -f "$REPO_ROOT/VERSION" ]]; then
   APP_VERSION="$(tr -d '[:space:]' < "$REPO_ROOT/VERSION")"
 fi
-APP_VERSION="${APP_VERSION:-1.0.0}"
+APP_VERSION="${APP_VERSION:-2.0.0}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -29,12 +29,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-rm -rf "$APP_DIR"
+rm -rf "$APP_DIR" "$SCRIPT_DIR/LocalLLMToggle.app"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 swiftc -O -framework Cocoa \
-  "$SCRIPT_DIR/LocalLLMToggle.swift" \
-  -o "$MACOS_DIR/LocalLLMToggle"
+  "$SCRIPT_DIR/QwenSpark.swift" \
+  -o "$MACOS_DIR/QwenSpark"
 
 if [[ -f "$REPO_ROOT/scripts/download_qwen4.sh" ]]; then
   cp "$REPO_ROOT/scripts/download_qwen4.sh" "$RESOURCES_DIR/download_qwen4.sh"
@@ -51,13 +51,13 @@ cat <<EOF > "$CONTENTS_DIR/Info.plist"
 <plist version="1.0">
 <dict>
   <key>CFBundleExecutable</key>
-  <string>LocalLLMToggle</string>
+  <string>QwenSpark</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>local.llm.toggle</string>
+  <string>com.riccardototi.qwenspark</string>
   <key>CFBundleName</key>
-  <string>LocalLLMToggle</string>
+  <string>QwenSpark</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
