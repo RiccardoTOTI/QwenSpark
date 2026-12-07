@@ -119,12 +119,16 @@ jobs:
             dist/local-llm-toggle.rb
 
       - name: Update Homebrew Tap (optional, requires HOMEBREW_TAP_TOKEN)
-        if: github.event_name == 'push' && steps.version.outputs.prerelease == 'false' && secrets.HOMEBREW_TAP_TOKEN != ''
+        if: github.event_name == 'push' && steps.version.outputs.prerelease == 'false'
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAP_REPO: RiccardoTOTI/homebrew-tap
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          if [[ -z "${TAP_TOKEN:-}" ]]; then
+            echo "HOMEBREW_TAP_TOKEN secret not configured; skipping Homebrew Tap update."
+            exit 0
+          fi
           TAP_DIR="$(mktemp -d)"
           git clone "https://x-access-token:${TAP_TOKEN}@github.com/${TAP_REPO}.git" "$TAP_DIR"
           mkdir -p "$TAP_DIR/Casks"

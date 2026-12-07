@@ -831,7 +831,21 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                   let body = String(data: data, encoding: .utf8) else { return }
             let parsed = Self.parsePrometheus(body)
             DispatchQueue.main.async {
-                self.metrics = parsed
+                if let p = parsed.promptTokensPerSecond, p > 0 {
+                    self.metrics.promptTokensPerSecond = p
+                } else if self.metrics.promptTokensPerSecond == nil {
+                    self.metrics.promptTokensPerSecond = parsed.promptTokensPerSecond
+                }
+                if let g = parsed.predictedTokensPerSecond, g > 0 {
+                    self.metrics.predictedTokensPerSecond = g
+                } else if self.metrics.predictedTokensPerSecond == nil {
+                    self.metrics.predictedTokensPerSecond = parsed.predictedTokensPerSecond
+                }
+                if let kv = parsed.kvUsedTokens, kv > 0 {
+                    self.metrics.kvUsedTokens = kv
+                } else if self.metrics.kvUsedTokens == nil {
+                    self.metrics.kvUsedTokens = parsed.kvUsedTokens
+                }
                 self.updateMetricsLabels()
                 self.refreshButtonTitle()
             }
