@@ -1,4 +1,4 @@
-# LocalLLM Toggle — Qwen4-35B-A3B on macOS Apple Silicon & `pi` Harness
+# QwenSpark — Qwen4-35B-A3B on macOS Apple Silicon & `pi` Harness
 
 Lightweight, zero-dependency local LLM inference toolkit for **24 GB Apple Silicon Macs** (tested on **MacBook Pro M4 Pro, 24 GB unified memory, macOS**) powered by **`Qwen4-35B-A3B` GSQ-RCO**, **`llama.cpp`** native **NVMe SSD streaming (`--load-mode mmap --lazy-mode on --ple`)**, and the **`pi`** coding harness.
 
@@ -7,9 +7,9 @@ Supported Qwen4 quantization profiles out of the box (`ISTA-DASLab/Qwen4-35B-A3B
 - **`IQ3_S`** *(optional)* — 15.11 GB Metal GPU footprint.
 
 Includes:
-1. **One-Command macOS Installer (`install.sh`)** — checks/optionally installs Homebrew and Node.js 22, installs/verifies `llama-server` (`brew install llama.cpp`) and `pi` harness, builds and installs `LocalLLMToggle.app` into `/Applications`, registers `qwen4-35b-a3b` under the `llama-cpp` provider, and configures calibrated auto-compaction.
+1. **One-Command macOS Installer (`install.sh`)** — checks/optionally installs Homebrew and Node.js 22, installs/verifies `llama-server` (`brew install llama.cpp`) and `pi` harness, builds and installs `QwenSpark.app` into `/Applications`, registers `qwen4-35b-a3b` under the `llama-cpp` provider, and configures calibrated auto-compaction.
 2. **Qwen4 SSD-Streaming Downloader (`scripts/download_qwen4.sh`)** — downloads the selected `IQ3_XXS` / `IQ3_S` weights plus the shared layer-2 n-gram shard (`BF16` or `Q8_0`), with GGUF header and size verification.
-3. **Native macOS Menu Bar App (`LocalLLMToggle.app`)** — one-click Start/Stop toggle with live health indicator (`●` / `◐` / `○`), Qwen4 quantization switcher (`IQ3_XXS` / `IQ3_S`), `32K / 64K / 128K` context presets, Speculative MTP toggle, live memory history chart, throughput/KV metrics, and log/models folder shortcuts.
+3. **Native macOS Menu Bar App (`QwenSpark.app`)** — one-click Start/Stop toggle with live health indicator (`●` / `◐` / `○`), Qwen4 quantization switcher (`IQ3_XXS` / `IQ3_S`), `32K / 64K / 128K` context presets, Speculative MTP toggle, live memory history chart, throughput/KV metrics, and log/models folder shortcuts.
 4. **Reproducible Benchmarks (`benchmarks/`)** — automated coding evaluation scripts for the `pi` harness (`run_pi_eval.py`) and task definitions (`run_benchmark.py`).
 
 ---
@@ -20,10 +20,10 @@ Includes:
 
 ```bash
 brew tap riccardototi/local-llm https://github.com/RiccardoTOTI/local-llm-macos.git
-brew install --cask riccardototi/local-llm/local-llm-toggle
+brew install --cask riccardototi/local-llm/qwenspark
 ```
 
-This installs `/Applications/LocalLLMToggle.app`, `llama.cpp` (`llama-server`), and the `download-qwen4` CLI command. Future updates are a single `brew upgrade`. You can also download the `.dmg` or `.zip` directly from [GitHub Releases](https://github.com/RiccardoTOTI/local-llm-macos/releases).
+This installs `/Applications/QwenSpark.app`, `llama.cpp` (`llama-server`), and the `download-qwen4` CLI command. Future updates are a single `brew upgrade`. You can also download the `.dmg` or `.zip` directly from [GitHub Releases](https://github.com/RiccardoTOTI/local-llm-macos/releases).
 
 ### Option B: From Source (`install.sh`)
 
@@ -118,21 +118,21 @@ llama-server \
 
 ---
 
-## 3. macOS Menu Bar Toggle (`LocalLLMToggle.app`)
+## 3. macOS Menu Bar App (`QwenSpark.app`)
 
 Located in [`macos_menubar/`](./macos_menubar):
-- [`LocalLLMToggle.swift`](./macos_menubar/LocalLLMToggle.swift) — native Swift/AppKit `NSStatusBar` app (`LSUIElement=true`, no Dock icon, zero third-party dependencies).
-- [`build.sh`](./macos_menubar/build.sh) — compiles and ad-hoc signs `LocalLLMToggle.app`.
+- [`QwenSpark.swift`](./macos_menubar/QwenSpark.swift) — native Swift/AppKit `NSStatusBar` app (`LSUIElement=true`, no Dock icon, zero third-party dependencies).
+- [`build.sh`](./macos_menubar/build.sh) — compiles and ad-hoc signs `QwenSpark.app`.
 
 ### Build & Install to `/Applications`
 
 ```bash
 ./macos_menubar/build.sh
-cp -R macos_menubar/LocalLLMToggle.app /Applications/LocalLLMToggle.app
-open /Applications/LocalLLMToggle.app
+cp -R macos_menubar/QwenSpark.app /Applications/QwenSpark.app
+open /Applications/QwenSpark.app
 ```
 
-To launch automatically on login, use the **Launch at Login** menu item (or add `/Applications/LocalLLMToggle.app` under **System Settings → General → Login Items**).
+To launch automatically on login, use the **Start at Login** menu item (or add `/Applications/QwenSpark.app` under **System Settings → General → Login Items**).
 
 ### Menu Bar Controls
 - **`● Qwen4 XXS` / `● Qwen4 S` / `● Qwen4`** — healthy on `http://127.0.0.1:8080/health` (detects both app-managed and externally started servers)
@@ -148,7 +148,7 @@ To launch automatically on login, use the **Launch at Login** menu item (or add 
 - **Crash auto-restart:** an app-managed server that exits unexpectedly is relaunched up to 3 times with backoff
 - **Memory alerts:** a warning appears when system memory pressure exceeds 85%
 - **Download Qwen4 Weights…:** launches an interactive picker (`IQ3_XXS` / `IQ3_S` + `BF16` / `Q8_0` n-gram PLE) and runs the bundled `download_qwen4.sh` inside Terminal with live progress
-- **Open Server Log** (`/tmp/local-llm-llama-server.log`), **Open Models Folder** (`~/.local/share/local-llm/models/qwen4-35b-a3b`), **Start at Login**, **Quit**.
+- **Open Server Log** (`/tmp/qwenspark-llama-server.log`), **Open Models Folder** (`~/.local/share/local-llm/models/qwen4-35b-a3b`), **Start at Login**, **Quit**.
 
 ---
 
@@ -216,12 +216,13 @@ local-llm-macos/
 ├── .github/workflows/
 │   └── release.yml               # SemVer CI build (.zip, .dmg, SHA256SUMS, Homebrew Cask)
 ├── Casks/
-│   └── local-llm-toggle.rb       # Homebrew Cask (auto-updated on release)
+│   └── qwenspark.rb              # Homebrew Cask (auto-updated on release)
 ├── scripts/
 │   └── download_qwen4.sh         # Downloads Qwen4-35B-A3B GGUF + n-gram PLE shard
 ├── macos_menubar/
-│   ├── LocalLLMToggle.swift      # Native Swift/AppKit Qwen4 menu bar toggle
-│   └── build.sh                  # Builds & ad-hoc signs LocalLLMToggle.app
+│   ├── QwenSpark.swift           # Native Swift/AppKit Qwen4 menu bar app
+│   ├── AppIcon.icns              # Emerald Spark Core macOS app icon
+│   └── build.sh                  # Builds & ad-hoc signs QwenSpark.app
 └── benchmarks/
     ├── run_pi_eval.py            # 4-task standalone pi harness coding benchmark
     └── run_benchmark.py          # Local coding task definitions
@@ -229,13 +230,13 @@ local-llm-macos/
 
 ### Releasing a New Version (Semantic Versioning)
 
-1. Bump `VERSION` and `pyproject.toml` (`MAJOR.MINOR.PATCH`, e.g. `1.0.0`).
+1. Bump `VERSION` and `pyproject.toml` (`MAJOR.MINOR.PATCH`, e.g. `2.0.0`).
 2. Commit and push a matching SemVer tag:
    ```bash
-   git tag v1.0.0
-   git push origin v1.0.0
+   git tag v2.0.0
+   git push origin v2.0.0
    ```
-3. GitHub Actions ([`.github/workflows/release.yml`](./.github/workflows/release.yml)) automatically builds `LocalLLMToggle.app` on `macos-15` (`arm64`), publishes `.zip`, `.dmg`, and `SHA256SUMS.txt` to GitHub Releases, and updates [`Casks/local-llm-toggle.rb`](./Casks/local-llm-toggle.rb) on `main` automatically using `GITHUB_TOKEN` (no extra repo or secret required).
+3. GitHub Actions ([`.github/workflows/release.yml`](./.github/workflows/release.yml)) automatically builds `QwenSpark.app` on `macos-15` (`arm64`), publishes `.zip`, `.dmg`, and `SHA256SUMS.txt` to GitHub Releases, and updates [`Casks/qwenspark.rb`](./Casks/qwenspark.rb) on `main` automatically using `GITHUB_TOKEN` (no extra repo or secret required).
 
 ---
 

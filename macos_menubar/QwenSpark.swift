@@ -328,19 +328,19 @@ private struct ServerMetrics {
     var kvUsedTokens: Int?
 }
 
-final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let llamaServerPaths = [
         "/opt/homebrew/bin/llama-server",
         "/usr/local/bin/llama-server",
     ]
-    private let logPath = "/tmp/local-llm-llama-server.log"
+    private let logPath = "/tmp/qwenspark-llama-server.log"
     private static let defaultPort = 8080
 
-    private let defaultsModelKey = "LocalLLMToggle.selectedModel"
-    private let defaultsContextKey = "LocalLLMToggle.selectedContext"
-    private let defaultsMtpKey = "LocalLLMToggle.enableMtp"
-    private let defaultsTokInBarKey = "LocalLLMToggle.showAvgTokensInMenuBar"
-    private let defaultsPortKey = "LocalLLMToggle.port"
+    private let defaultsModelKey = "QwenSpark.selectedModel"
+    private let defaultsContextKey = "QwenSpark.selectedContext"
+    private let defaultsMtpKey = "QwenSpark.enableMtp"
+    private let defaultsTokInBarKey = "QwenSpark.showAvgTokensInMenuBar"
+    private let defaultsPortKey = "QwenSpark.port"
 
     private let totalPhysicalMemory = ProcessInfo.processInfo.physicalMemory
     private let maxMemorySamples = 72 // ~3 minutes at the 2.5 s poll interval
@@ -383,7 +383,7 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var state: ServerState = .stopped
     private var healthCheckInFlight = false
     private var lastErrorMessage: String?
-    private var port: Int = LocalLLMAppDelegate.defaultPort
+    private var port: Int = QwenSparkAppDelegate.defaultPort
 
     private var qwen4ModelsDir: String {
         if let custom = ProcessInfo.processInfo.environment["LOCAL_LLM_MODELS_DIR"], !custom.isEmpty {
@@ -615,7 +615,7 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         launchAtLoginItem = launchItem
 
         let quitItem = NSMenuItem(
-            title: "Quit LocalLLM Toggle",
+            title: "Quit QwenSpark",
             action: #selector(quitApp),
             keyEquivalent: "q"
         )
@@ -1041,11 +1041,11 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         guard FileManager.default.fileExists(atPath: modelPath) else {
             let quantFlag = (selectedModel == .qwen4IQ3XXS) ? "iq3_xxs" : "iq3_s"
             let msg = "Missing \(filename). Run: ./scripts/download_qwen4.sh --quant \(quantFlag)"
-            return .failure(NSError(domain: "LocalLLMToggle", code: 1, userInfo: [NSLocalizedDescriptionKey: msg]))
+            return .failure(NSError(domain: "QwenSpark", code: 1, userInfo: [NSLocalizedDescriptionKey: msg]))
         }
         guard let ngramPath = resolveQwen4NgramPath() else {
             let msg = "Missing Qwen4 n-gram shard in \(qwen4ModelsDir)/ngram/. Run: ./scripts/download_qwen4.sh"
-            return .failure(NSError(domain: "LocalLLMToggle", code: 2, userInfo: [NSLocalizedDescriptionKey: msg]))
+            return .failure(NSError(domain: "QwenSpark", code: 2, userInfo: [NSLocalizedDescriptionKey: msg]))
         }
 
         var args: [String] = [
@@ -1289,7 +1289,7 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             NSApp.activate(ignoringOtherApps: true)
             let errAlert = NSAlert()
             errAlert.messageText = "Download script not found"
-            errAlert.informativeText = "Reinstall LocalLLMToggle.app or run ./scripts/download_qwen4.sh manually."
+            errAlert.informativeText = "Reinstall QwenSpark.app or run ./scripts/download_qwen4.sh manually."
             errAlert.runModal()
             return
         }
@@ -1333,17 +1333,17 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         let quantArg = quantPopup.indexOfSelectedItem == 1 ? "iq3_s" : "iq3_xxs"
         let ngramArg = ngramPopup.indexOfSelectedItem == 1 ? "q8_0" : "bf16"
 
-        let commandPath = "/tmp/local-llm-download-qwen4.command"
+        let commandPath = "/tmp/qwenspark-download-qwen4.command"
         let escapedScript = scriptPath.replacingOccurrences(of: "'", with: "'\\''")
         let escapedDir = qwen4ModelsDir.replacingOccurrences(of: "'", with: "'\\''")
         let scriptContent = """
         #!/usr/bin/env bash
         set -euo pipefail
         export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
-        echo "=== LocalLLM Toggle: Downloading Qwen4-35B-A3B (\(quantArg) + \(ngramArg)) ==="
+        echo "=== QwenSpark: Downloading Qwen4-35B-A3B (\(quantArg) + \(ngramArg)) ==="
         '\(escapedScript)' --quant '\(quantArg)' --ngram '\(ngramArg)' --dir '\(escapedDir)'
         echo ""
-        echo "Download finished. You can close this window and start Qwen4 from LocalLLM Toggle."
+        echo "Download finished. You can close this window and start Qwen4 from QwenSpark."
         """
 
         do {
@@ -1370,6 +1370,6 @@ final class LocalLLMAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let delegate = LocalLLMAppDelegate()
+let delegate = QwenSparkAppDelegate()
 app.delegate = delegate
 app.run()

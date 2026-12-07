@@ -1,4 +1,4 @@
-name: Release LocalLLMToggle
+name: Release QwenSpark
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Semantic version (e.g. 1.0.0) for a manual build check"
+        description: "Semantic version (e.g. 2.0.0) for a manual build check"
         required: false
         default: ""
 
@@ -54,7 +54,7 @@ jobs:
           echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
           echo "Resolved release: ${RAW_TAG} (version=${VERSION}, prerelease=${PRERELEASE})"
 
-      - name: Build LocalLLMToggle.app
+      - name: Build QwenSpark.app
         run: |
           chmod +x macos_menubar/build.sh scripts/download_qwen4.sh
           ./macos_menubar/build.sh --version "${{ steps.version.outputs.version }}"
@@ -64,22 +64,22 @@ jobs:
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           DIST_DIR="dist"
-          ZIP_NAME="LocalLLMToggle-${VERSION}-arm64.zip"
-          DMG_NAME="LocalLLMToggle-${VERSION}-arm64.dmg"
+          ZIP_NAME="QwenSpark-${VERSION}-arm64.zip"
+          DMG_NAME="QwenSpark-${VERSION}-arm64.dmg"
 
           mkdir -p "$DIST_DIR"
 
           # Create Apple-native zip preserving permissions, resources, and signature.
           ditto -c -k --sequesterRsrc --keepParent \
-            macos_menubar/LocalLLMToggle.app \
+            macos_menubar/QwenSpark.app \
             "$DIST_DIR/$ZIP_NAME"
 
           # Create drag-to-Applications DMG.
           DMG_STAGE="$(mktemp -d)"
-          cp -R macos_menubar/LocalLLMToggle.app "$DMG_STAGE/"
+          cp -R macos_menubar/QwenSpark.app "$DMG_STAGE/"
           ln -s /Applications "$DMG_STAGE/Applications"
           hdiutil create \
-            -volname "LocalLLMToggle ${VERSION}" \
+            -volname "QwenSpark ${VERSION}" \
             -srcfolder "$DMG_STAGE" \
             -ov -format UDZO \
             "$DIST_DIR/$DMG_NAME"
@@ -94,10 +94,10 @@ jobs:
           from pathlib import Path
 
           version, sha = sys.argv[1], sys.argv[2]
-          src = Path("Casks/local-llm-toggle.rb").read_text(encoding="utf-8")
+          src = Path("Casks/qwenspark.rb").read_text(encoding="utf-8")
           src = re.sub(r'(?m)^  version "[^"]*"$', f'  version "{version}"', src, count=1)
           src = re.sub(r'(?m)^  sha256 .*$', f'  sha256 "{sha}"', src, count=1)
-          Path("dist/local-llm-toggle.rb").write_text(src, encoding="utf-8")
+          Path("dist/qwenspark.rb").write_text(src, encoding="utf-8")
           PY
 
           echo "zip_sha256=${ZIP_SHA256}" >> "$GITHUB_OUTPUT"
@@ -106,7 +106,7 @@ jobs:
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: LocalLLMToggle-${{ steps.version.outputs.version }}-arm64
+          name: QwenSpark-${{ steps.version.outputs.version }}-arm64
           path: dist/*
 
       - name: Create GitHub Release
@@ -114,14 +114,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
-          name: LocalLLM Toggle ${{ steps.version.outputs.tag }}
+          name: QwenSpark ${{ steps.version.outputs.tag }}
           prerelease: ${{ steps.version.outputs.prerelease }}
           generate_release_notes: true
           files: |
-            dist/LocalLLMToggle-${{ steps.version.outputs.version }}-arm64.zip
-            dist/LocalLLMToggle-${{ steps.version.outputs.version }}-arm64.dmg
+            dist/QwenSpark-${{ steps.version.outputs.version }}-arm64.zip
+            dist/QwenSpark-${{ steps.version.outputs.version }}-arm64.dmg
             dist/SHA256SUMS.txt
-            dist/local-llm-toggle.rb
+            dist/qwenspark.rb
 
       - name: Update Homebrew Cask on main
         if: github.event_name == 'push' && steps.version.outputs.prerelease == 'false'
@@ -130,11 +130,11 @@ jobs:
         run: |
           git fetch origin main
           git checkout -B main origin/main
-          cp dist/local-llm-toggle.rb Casks/local-llm-toggle.rb
+          cp dist/qwenspark.rb Casks/qwenspark.rb
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Casks/local-llm-toggle.rb
+          git add Casks/qwenspark.rb
           if ! git diff --cached --quiet; then
-            git commit -m "chore(cask): update local-llm-toggle to ${VERSION} [skip ci]"
+            git commit -m "chore(cask): update qwenspark to ${VERSION} [skip ci]"
             git push origin main
           fi
