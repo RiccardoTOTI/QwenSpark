@@ -41,6 +41,10 @@ if [[ -f "$REPO_ROOT/scripts/download_qwen4.sh" ]]; then
   chmod +x "$RESOURCES_DIR/download_qwen4.sh"
 fi
 
+if [[ -f "$SCRIPT_DIR/AppIcon.icns" ]]; then
+  cp "$SCRIPT_DIR/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+fi
+
 cat <<EOF > "$CONTENTS_DIR/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -48,6 +52,8 @@ cat <<EOF > "$CONTENTS_DIR/Info.plist"
 <dict>
   <key>CFBundleExecutable</key>
   <string>LocalLLMToggle</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>local.llm.toggle</string>
   <key>CFBundleName</key>
