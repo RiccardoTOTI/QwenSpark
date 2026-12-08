@@ -446,6 +446,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var detailMenuItem: NSMenuItem!
     private var toggleMenuItem: NSMenuItem!
     private var engineItems: [EngineBackend: NSMenuItem] = [:]
+    private var llamaOptionsItem: NSMenuItem!
     private var modelItems: [ModelProfile: NSMenuItem] = [:]
     private var presetItems: [ContextPreset: NSMenuItem] = [:]
     private var mtpMenuItem: NSMenuItem!
@@ -580,10 +581,20 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         defaults.set(port, forKey: defaultsPortKey)
     }
 
+    private func sfIcon(_ name: String) -> NSImage? {
+        if #available(macOS 11.0, *) {
+            let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+            img?.isTemplate = true
+            return img
+        }
+        return nil
+    }
+
     private func setupMenu() {
         let menu = NSMenu()
         menu.delegate = self
 
+        // 1. Compact Status + Primary Action
         statusMenuItem = NSMenuItem(title: "Status: Checking...", action: nil, keyEquivalent: "")
         statusMenuItem.isEnabled = false
         menu.addItem(statusMenuItem)
@@ -591,8 +602,6 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         detailMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         detailMenuItem.isEnabled = false
         menu.addItem(detailMenuItem)
-
-        menu.addItem(.separator())
 
         toggleMenuItem = NSMenuItem(
             title: "Start QwenSpark",
@@ -604,7 +613,8 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
 
         menu.addItem(.separator())
 
-        let engineHeader = NSMenuItem(title: "Inference Engine", action: nil, keyEquivalent: "")
+        // 2. Engine Selector (compact — llama.cpp options tucked into a submenu shown only when llama.cpp is active)
+        let engineHeader = NSMenuItem(title: "Engine", action: nil, keyEquivalent: "")
         engineHeader.isEnabled = false
         menu.addItem(engineHeader)
 
@@ -620,12 +630,10 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             engineItems[engine] = item
         }
 
-        menu.addItem(.separator())
-
-        let modelHeader = NSMenuItem(title: "Model Profile (llama.cpp)", action: nil, keyEquivalent: "")
+        let llamaSubmenu = NSMenu()
+        let modelHeader = NSMenuItem(title: "Quantization", action: nil, keyEquivalent: "")
         modelHeader.isEnabled = false
-        menu.addItem(modelHeader)
-
+        llamaSubmenu.addItem(modelHeader)
         for profile in ModelProfile.allCases {
             let item = NSMenuItem(
                 title: profile.label,
@@ -634,16 +642,13 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             )
             item.target = self
             item.representedObject = profile.rawValue
-            menu.addItem(item)
+            llamaSubmenu.addItem(item)
             modelItems[profile] = item
         }
-
-        menu.addItem(.separator())
-
+        llamaSubmenu.addItem(.separator())
         let ctxHeader = NSMenuItem(title: "Context Window", action: nil, keyEquivalent: "")
         ctxHeader.isEnabled = false
-        menu.addItem(ctxHeader)
-
+        llamaSubmenu.addItem(ctxHeader)
         for preset in ContextPreset.allCases {
             let item = NSMenuItem(
                 title: preset.label,
@@ -652,33 +657,34 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             )
             item.target = self
             item.representedObject = preset.rawValue
-            menu.addItem(item)
+            llamaSubmenu.addItem(item)
             presetItems[preset] = item
         }
-
-        menu.addItem(.separator())
-
+        llamaSubmenu.addItem(.separator())
         mtpMenuItem = NSMenuItem(
-            title: "Qwen4 Speculative MTP (+0.5 GB VRAM)",
+            title: "Speculative MTP (+0.5 GB VRAM)",
             action: #selector(toggleMtp),
             keyEquivalent: ""
         )
         mtpMenuItem.target = self
-        menu.addItem(mtpMenuItem)
+        llamaSubmenu.addItem(mtpMenuItem)
+
+        llamaOptionsItem = NSMenuItem(title: "llama.cpp Options", action: nil, keyEquivalent: "")
+        llamaOptionsItem.image = sfIcon("slider.horizontal.3")
+        llamaOptionsItem.submenu = llamaSubmenu
+        menu.addItem(llamaOptionsItem)
 
         menu.addItem(.separator())
 
-        let serverHeader = NSMenuItem(title: "Server", action: nil, keyEquivalent: "")
-        serverHeader.isEnabled = false
-        menu.addItem(serverHeader)
+        // 3. Telemetry & Memory Chart
+        let telemetryHeader = NSMenuItem(title: "Telemetry & Memory", action: nil, keyEquivalent: "")
+        telemetryHeader.isEnabled = false
+        menu.addItem(telemetryHeader)
 
-        portMenuItem = NSMenuItem(
-            title: "Port: \(port)",
-            action: #selector(changePort),
-            keyEquivalent: ""
-        )
-        portMenuItem.target = self
-        menu.addItem(portMenuItem)
+        memoryGraphView = MemoryHistoryGraphView(frame: NSRect(x: 0, y: 0, width: 340, height: 112))
+        let graphMenuItem = NSMenuItem()
+        graphMenuItem.view = memoryGraphView
+        menu.addItem(graphMenuItem)
 
         metricsItem = NSMenuItem(title: "Throughput: \u{2014}", action: nil, keyEquivalent: "")
         metricsItem.isEnabled = false
@@ -688,34 +694,18 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         contextItem.isEnabled = false
         menu.addItem(contextItem)
 
-        menu.addItem(.separator())
-
-        let memoryHeader = NSMenuItem(title: "Memory Usage", action: nil, keyEquivalent: "")
-        memoryHeader.isEnabled = false
-        menu.addItem(memoryHeader)
-
-        memoryGraphView = MemoryHistoryGraphView(frame: NSRect(x: 0, y: 0, width: 340, height: 120))
-        let graphMenuItem = NSMenuItem()
-        graphMenuItem.view = memoryGraphView
-        menu.addItem(graphMenuItem)
-
-        modelMemoryItem = NSMenuItem(title: "Model memory: \u{2014}", action: nil, keyEquivalent: "")
+        modelMemoryItem = NSMenuItem(title: "Model: \u{2014}", action: nil, keyEquivalent: "")
         modelMemoryItem.isEnabled = false
         menu.addItem(modelMemoryItem)
 
-        systemMemoryItem = NSMenuItem(title: "System memory: \u{2014}", action: nil, keyEquivalent: "")
+        systemMemoryItem = NSMenuItem(title: "System: \u{2014}", action: nil, keyEquivalent: "")
         systemMemoryItem.isEnabled = false
         menu.addItem(systemMemoryItem)
 
-        avgTokensToggleItem = NSMenuItem(
-            title: "Show Avg tok/s in Menu Bar",
-            action: #selector(toggleAvgTokensInMenuBar),
-            keyEquivalent: ""
-        )
-        avgTokensToggleItem.target = self
-        menu.addItem(avgTokensToggleItem)
-
         menu.addItem(.separator())
+
+        // 4. Clean Submenus: Tools & Setup + Preferences
+        let toolsSubmenu = NSMenu()
 
         let openLogItem = NSMenuItem(
             title: "Open Server Log",
@@ -723,23 +713,8 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             keyEquivalent: "l"
         )
         openLogItem.target = self
-        menu.addItem(openLogItem)
-
-        let downloadWeightsItem = NSMenuItem(
-            title: "Download Qwen4 Weights\u{2026}",
-            action: #selector(downloadQwen4Weights),
-            keyEquivalent: ""
-        )
-        downloadWeightsItem.target = self
-        menu.addItem(downloadWeightsItem)
-
-        let installStrataItem = NSMenuItem(
-            title: "Install / Setup Strata-Metal\u{2026}",
-            action: #selector(installStrataMetal),
-            keyEquivalent: ""
-        )
-        installStrataItem.target = self
-        menu.addItem(installStrataItem)
+        openLogItem.image = sfIcon("doc.text")
+        toolsSubmenu.addItem(openLogItem)
 
         let openModelsDirItem = NSMenuItem(
             title: "Open Models Folder",
@@ -747,7 +722,52 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             keyEquivalent: ""
         )
         openModelsDirItem.target = self
-        menu.addItem(openModelsDirItem)
+        openModelsDirItem.image = sfIcon("folder")
+        toolsSubmenu.addItem(openModelsDirItem)
+
+        toolsSubmenu.addItem(.separator())
+
+        let installStrataItem = NSMenuItem(
+            title: "Install / Setup Strata-Metal\u{2026}",
+            action: #selector(installStrataMetal),
+            keyEquivalent: ""
+        )
+        installStrataItem.target = self
+        installStrataItem.image = sfIcon("bolt.fill")
+        toolsSubmenu.addItem(installStrataItem)
+
+        let downloadWeightsItem = NSMenuItem(
+            title: "Download Qwen4 GGUF Weights\u{2026}",
+            action: #selector(downloadQwen4Weights),
+            keyEquivalent: ""
+        )
+        downloadWeightsItem.target = self
+        downloadWeightsItem.image = sfIcon("arrow.down.circle")
+        toolsSubmenu.addItem(downloadWeightsItem)
+
+        let toolsItem = NSMenuItem(title: "Tools & Setup", action: nil, keyEquivalent: "")
+        toolsItem.image = sfIcon("wrench.and.screwdriver")
+        toolsItem.submenu = toolsSubmenu
+        menu.addItem(toolsItem)
+
+        let prefsSubmenu = NSMenu()
+
+        portMenuItem = NSMenuItem(
+            title: "Port: \(port)\u{2026}",
+            action: #selector(changePort),
+            keyEquivalent: ""
+        )
+        portMenuItem.target = self
+        portMenuItem.image = sfIcon("network")
+        prefsSubmenu.addItem(portMenuItem)
+
+        avgTokensToggleItem = NSMenuItem(
+            title: "Show Avg tok/s in Menu Bar",
+            action: #selector(toggleAvgTokensInMenuBar),
+            keyEquivalent: ""
+        )
+        avgTokensToggleItem.target = self
+        prefsSubmenu.addItem(avgTokensToggleItem)
 
         let launchItem = NSMenuItem(
             title: "Start at Login",
@@ -755,8 +775,15 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             keyEquivalent: ""
         )
         launchItem.target = self
-        menu.addItem(launchItem)
+        prefsSubmenu.addItem(launchItem)
         launchAtLoginItem = launchItem
+
+        let prefsItem = NSMenuItem(title: "Preferences", action: nil, keyEquivalent: "")
+        prefsItem.image = sfIcon("gearshape")
+        prefsItem.submenu = prefsSubmenu
+        menu.addItem(prefsItem)
+
+        menu.addItem(.separator())
 
         let quitItem = NSMenuItem(
             title: "Quit QwenSpark",
@@ -764,6 +791,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             keyEquivalent: "q"
         )
         quitItem.target = self
+        quitItem.image = sfIcon("power")
         menu.addItem(quitItem)
 
         statusItem.menu = menu
@@ -786,20 +814,24 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         let runLabel = activeRunLabel()
         switch state {
         case .stopped:
-            statusMenuItem.title = lastErrorMessage ?? "Status: Stopped (port \(port))"
+            statusMenuItem.title = lastErrorMessage ?? "\u{25CB} Stopped \u{B7} port \(port)"
             toggleMenuItem.title = "Start \(runLabel)"
+            toggleMenuItem.image = sfIcon("play.fill")
             toggleMenuItem.isEnabled = true
         case .starting:
-            statusMenuItem.title = "Status: Loading \(runLabel)..."
+            statusMenuItem.title = "\u{25D0} Loading \(runLabel)\u{2026}"
             toggleMenuItem.title = "Stop Server"
+            toggleMenuItem.image = sfIcon("stop.fill")
             toggleMenuItem.isEnabled = true
         case .runningManaged:
-            statusMenuItem.title = "Status: Running \(runLabel) on port \(port)"
+            statusMenuItem.title = "\u{25CF} Running \(runLabel) \u{B7} port \(port)"
             toggleMenuItem.title = "Stop Server"
+            toggleMenuItem.image = sfIcon("stop.fill")
             toggleMenuItem.isEnabled = true
         case .runningExternal:
-            statusMenuItem.title = "Status: Running (external, port \(port))"
+            statusMenuItem.title = "\u{25CF} Running (external) \u{B7} port \(port)"
             toggleMenuItem.title = "Stop External Server"
+            toggleMenuItem.image = sfIcon("stop.fill")
             toggleMenuItem.isEnabled = true
         }
 
@@ -807,38 +839,36 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             if let dir = resolveStrataDir(), let mode = selectedEngine.strataMode,
                FileManager.default.fileExists(atPath: strataConfigPath(in: dir, mode: mode)) {
                 let depthNote = (selectedEngine == .strataT3) ? "Looped T=3" : "Stock T=1"
-                detailMenuItem.title = "Engine: Strata-Metal (\(depthNote) \u{B7} DFlash 2 \u{B7} 512K MFlashKV)"
+                detailMenuItem.title = "Strata-Metal \u{B7} \(depthNote) \u{B7} DFlash 2 \u{B7} 512K MFlashKV"
             } else {
-                detailMenuItem.title = "Engine: Strata-Metal not installed (use Install / Setup Strata-Metal\u{2026})"
+                detailMenuItem.title = "Strata-Metal not installed (Tools & Setup \u{2192} Install Strata-Metal\u{2026})"
             }
         } else {
             let ngramNote = resolveQwen4NgramPath() != nil ? "SSD mmap+lazy" : "n-gram missing"
-            let mtpNote = enableMtp ? " \u{B7} MTP on" : ""
-            detailMenuItem.title = "Engine: llama.cpp (\(ngramNote)\(mtpNote) \u{B7} alias: \(selectedModel.alias))"
+            let mtpNote = enableMtp ? " \u{B7} MTP" : ""
+            detailMenuItem.title = "llama.cpp \u{B7} \(selectedModel.shortLabel) \u{B7} \(selectedPreset.shortLabel) \u{B7} \(ngramNote)\(mtpNote)"
         }
 
         let isLlama = !selectedEngine.isStrata
         for (engine, item) in engineItems {
             item.state = (selectedEngine == engine) ? .on : .off
         }
+        llamaOptionsItem.isHidden = !isLlama
         for (profile, item) in modelItems {
             item.state = (selectedModel == profile) ? .on : .off
-            item.isEnabled = isLlama
         }
         for (preset, item) in presetItems {
             item.state = (selectedPreset == preset) ? .on : .off
-            item.isEnabled = isLlama
         }
         mtpMenuItem.state = enableMtp ? .on : .off
-        mtpMenuItem.isEnabled = isLlama
         avgTokensToggleItem.state = showAvgTokensInMenuBar ? .on : .off
-        portMenuItem.title = "Port: \(port)"
+        portMenuItem.title = "Port: \(port)\u{2026}"
         launchAtLoginItem.state = isLaunchAtLoginEnabled() ? .on : .off
 
         if state == .stopped {
             externalServerPid = nil
             metrics = ServerMetrics()
-            modelMemoryItem.title = "Model memory: \u{2014}"
+            modelMemoryItem.title = "Model: \u{2014}"
             metricsItem.title = "Throughput: \u{2014}"
             contextItem.title = "KV context: \u{2014}"
         }
