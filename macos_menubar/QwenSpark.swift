@@ -19,6 +19,42 @@ private func processMemoryBytes(pid: Int32) -> UInt64? {
     return max(usage.ri_phys_footprint, usage.ri_resident_size)
 }
 
+/// Lists direct child PIDs of `pid` using libproc (zero subprocess overhead).
+private func childPids(of pid: Int32) -> [Int32] {
+    var children = [Int32](repeating: 0, count: 32)
+    let count = children.withUnsafeMutableBytes { buf in
+        proc_listchildpids(pid, buf.baseAddress, Int32(buf.count))
+    }
+    guard count > 0 else { return [] }
+    return Array(children.prefix(min(Int(count), children.count))).filter { $0 > 0 }
+}
+
+/// Sums memory of `rootPid` and its direct children (captures `strata` Metal child
+/// processes spawned by Strata's Python `serve.server`).
+private func processTreeMemoryBytes(rootPid: Int32) -> UInt64? {
+    var total: UInt64 = 0
+    var found = false
+    if let root = processMemoryBytes(pid: rootPid) {
+        total += root
+        found = true
+    }
+    for child in childPids(of: rootPid) {
+        if let m = processMemoryBytes(pid: child) {
+            total += m
+            found = true
+        }
+    }
+    return found ? total : nil
+}
+
+/// Sends a signal to direct children first, then to `rootPid`.
+private func signalProcessTree(rootPid: Int32, signal: Int32) {
+    for child in childPids(of: rootPid) {
+        kill(child, signal)
+    }
+    kill(rootPid, signal)
+}
+
 private struct SystemMemoryStats {
     var totalBytes: UInt64
     var availableBytes: UInt64 // free + inactive
@@ -321,11 +357,49 @@ enum ContextPreset: Int, CaseIterable {
     }
 }
 
-/// Parsed llama-server /metrics values (Prometheus exposition format).
+enum EngineBackend: String, CaseIterable {
+    case strataT1 = "strata-t1"
+    case strataT3 = "strata-t3"
+    case llamaCpp = "llama-cpp"
+
+    var label: String {
+        switch self {
+        case .strataT1: return "Strata-Metal T=1 (105 tok/s \u{B7} 512K \u{B7} Default)"
+        case .strataT3: return "Strata-Metal Looped T=3 (92 tok/s \u{B7} 7.5 GB \u{B7} 512K)"
+        case .llamaCpp: return "llama.cpp (47 tok/s \u{B7} 128K \u{B7} Homebrew)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .strataT1: return "Strata T1"
+        case .strataT3: return "Strata T3"
+        case .llamaCpp: return "llama.cpp"
+        }
+    }
+
+    var isStrata: Bool {
+        switch self {
+        case .strataT1, .strataT3: return true
+        case .llamaCpp: return false
+        }
+    }
+
+    var strataMode: String? {
+        switch self {
+        case .strataT1: return "t1"
+        case .strataT3: return "t3"
+        case .llamaCpp: return nil
+        }
+    }
+}
+
+/// Parsed server /metrics values (Prometheus for llama-server, JSON for Strata-Metal).
 private struct ServerMetrics {
     var promptTokensPerSecond: Double?
     var predictedTokensPerSecond: Double?
     var kvUsedTokens: Int?
+    var kvMaxTokens: Int?
 }
 
 final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -336,6 +410,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private let logPath = "/tmp/qwenspark-llama-server.log"
     private static let defaultPort = 8080
 
+    private let defaultsEngineKey = "QwenSpark.selectedEngine"
     private let defaultsModelKey = "QwenSpark.selectedModel"
     private let defaultsContextKey = "QwenSpark.selectedContext"
     private let defaultsMtpKey = "QwenSpark.enableMtp"
@@ -349,7 +424,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var externalServerPid: Int32?
     private var externalPidLookupInFlight = false
 
-    // Live metrics from llama-server /metrics (requires --metrics on the server).
+    // Live metrics from /metrics (Prometheus for llama-server, JSON for Strata-Metal).
     private var metrics = ServerMetrics()
 
     // Crash auto-restart bookkeeping.
@@ -370,6 +445,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var statusMenuItem: NSMenuItem!
     private var detailMenuItem: NSMenuItem!
     private var toggleMenuItem: NSMenuItem!
+    private var engineItems: [EngineBackend: NSMenuItem] = [:]
     private var modelItems: [ModelProfile: NSMenuItem] = [:]
     private var presetItems: [ContextPreset: NSMenuItem] = [:]
     private var mtpMenuItem: NSMenuItem!
@@ -377,6 +453,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var serverProcess: Process?
     private var logFileHandle: FileHandle?
     private var pollTimer: Timer?
+    private var selectedEngine: EngineBackend = .strataT1
     private var selectedModel: ModelProfile = .qwen4IQ3XXS
     private var selectedPreset: ContextPreset = .ctx64k
     private var enableMtp: Bool = false
@@ -390,6 +467,42 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             return (custom as NSString).expandingTildeInPath
         }
         return (NSHomeDirectory() as NSString).appendingPathComponent(".local/share/local-llm/models/qwen4-35b-a3b")
+    }
+
+    private func resolveStrataDir() -> String? {
+        var candidates: [String] = []
+        if let custom = ProcessInfo.processInfo.environment["STRATA_METAL_DIR"], !custom.isEmpty {
+            candidates.append((custom as NSString).expandingTildeInPath)
+        }
+        let home = NSHomeDirectory() as NSString
+        candidates.append(contentsOf: [
+            home.appendingPathComponent("Desktop/strata-metal"),
+            home.appendingPathComponent(".local/share/qwenspark/strata-metal"),
+            home.appendingPathComponent("strata-metal"),
+        ])
+        let fm = FileManager.default
+        for dir in candidates {
+            let bin = (dir as NSString).appendingPathComponent("build-q4-metal/strata")
+            let py = (dir as NSString).appendingPathComponent(".venv/bin/python")
+            if fm.isExecutableFile(atPath: bin) && fm.isExecutableFile(atPath: py) {
+                return dir
+            }
+        }
+        return nil
+    }
+
+    private func strataConfigPath(in strataDir: String, mode: String) -> String {
+        return (strataDir as NSString).appendingPathComponent("models/qwen4-gsq-iq3xxs/configs/config-\(mode).json")
+    }
+
+    private func activeLogPath() -> String {
+        if let mode = selectedEngine.strataMode, let dir = resolveStrataDir() {
+            let engineLog = (dir as NSString).appendingPathComponent("models/qwen4-gsq-iq3xxs/logs/gsq-iq3xxs-\(mode).log")
+            if FileManager.default.fileExists(atPath: engineLog) {
+                return engineLog
+            }
+        }
+        return logPath
     }
 
     private func resolveLlamaServerPath() -> String? {
@@ -435,6 +548,10 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
 
     private func loadPreferences() {
         let defaults = UserDefaults.standard
+        if let rawEngine = defaults.string(forKey: defaultsEngineKey),
+           let parsedEngine = EngineBackend(rawValue: rawEngine) {
+            selectedEngine = parsedEngine
+        }
         if let rawModel = defaults.string(forKey: defaultsModelKey),
            let parsed = ModelProfile(rawValue: rawModel) {
             selectedModel = parsed
@@ -455,6 +572,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
 
     private func savePreferences() {
         let defaults = UserDefaults.standard
+        defaults.set(selectedEngine.rawValue, forKey: defaultsEngineKey)
         defaults.set(selectedModel.rawValue, forKey: defaultsModelKey)
         defaults.set(selectedPreset.rawValue, forKey: defaultsContextKey)
         defaults.set(enableMtp, forKey: defaultsMtpKey)
@@ -477,7 +595,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         menu.addItem(.separator())
 
         toggleMenuItem = NSMenuItem(
-            title: "Start Local LLM",
+            title: "Start QwenSpark",
             action: #selector(toggleServer),
             keyEquivalent: "s"
         )
@@ -486,7 +604,25 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
 
         menu.addItem(.separator())
 
-        let modelHeader = NSMenuItem(title: "Model Profile", action: nil, keyEquivalent: "")
+        let engineHeader = NSMenuItem(title: "Inference Engine", action: nil, keyEquivalent: "")
+        engineHeader.isEnabled = false
+        menu.addItem(engineHeader)
+
+        for engine in EngineBackend.allCases {
+            let item = NSMenuItem(
+                title: engine.label,
+                action: #selector(selectEngineItem(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = engine.rawValue
+            menu.addItem(item)
+            engineItems[engine] = item
+        }
+
+        menu.addItem(.separator())
+
+        let modelHeader = NSMenuItem(title: "Model Profile (llama.cpp)", action: nil, keyEquivalent: "")
         modelHeader.isEnabled = false
         menu.addItem(modelHeader)
 
@@ -597,6 +733,14 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         downloadWeightsItem.target = self
         menu.addItem(downloadWeightsItem)
 
+        let installStrataItem = NSMenuItem(
+            title: "Install / Setup Strata-Metal\u{2026}",
+            action: #selector(installStrataMetal),
+            keyEquivalent: ""
+        )
+        installStrataItem.target = self
+        menu.addItem(installStrataItem)
+
         let openModelsDirItem = NSMenuItem(
             title: "Open Models Folder",
             action: #selector(openModelsFolder),
@@ -631,18 +775,26 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         updateUI()
     }
 
+    private func activeRunLabel() -> String {
+        if selectedEngine.isStrata {
+            return "\(selectedEngine.shortLabel) (512K)"
+        }
+        return "\(selectedModel.shortLabel) (\(selectedPreset.shortLabel))"
+    }
+
     private func updateUI() {
+        let runLabel = activeRunLabel()
         switch state {
         case .stopped:
             statusMenuItem.title = lastErrorMessage ?? "Status: Stopped (port \(port))"
-            toggleMenuItem.title = "Start \(selectedModel.shortLabel) (\(selectedPreset.shortLabel))"
+            toggleMenuItem.title = "Start \(runLabel)"
             toggleMenuItem.isEnabled = true
         case .starting:
-            statusMenuItem.title = "Status: Loading \(selectedModel.shortLabel) (\(selectedPreset.shortLabel))..."
+            statusMenuItem.title = "Status: Loading \(runLabel)..."
             toggleMenuItem.title = "Stop Server"
             toggleMenuItem.isEnabled = true
         case .runningManaged:
-            statusMenuItem.title = "Status: Running \(selectedModel.shortLabel) (\(selectedPreset.shortLabel), port \(port))"
+            statusMenuItem.title = "Status: Running \(runLabel) on port \(port)"
             toggleMenuItem.title = "Stop Server"
             toggleMenuItem.isEnabled = true
         case .runningExternal:
@@ -651,17 +803,34 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             toggleMenuItem.isEnabled = true
         }
 
-        let ngramNote = resolveQwen4NgramPath() != nil ? "SSD mmap+lazy" : "n-gram missing"
-        let mtpNote = enableMtp ? " \u{B7} MTP on" : ""
-        detailMenuItem.title = "Mode: \(ngramNote)\(mtpNote) \u{B7} alias: \(selectedModel.alias)"
+        if selectedEngine.isStrata {
+            if let dir = resolveStrataDir(), let mode = selectedEngine.strataMode,
+               FileManager.default.fileExists(atPath: strataConfigPath(in: dir, mode: mode)) {
+                let depthNote = (selectedEngine == .strataT3) ? "Looped T=3" : "Stock T=1"
+                detailMenuItem.title = "Engine: Strata-Metal (\(depthNote) \u{B7} DFlash 2 \u{B7} 512K MFlashKV)"
+            } else {
+                detailMenuItem.title = "Engine: Strata-Metal not installed (use Install / Setup Strata-Metal\u{2026})"
+            }
+        } else {
+            let ngramNote = resolveQwen4NgramPath() != nil ? "SSD mmap+lazy" : "n-gram missing"
+            let mtpNote = enableMtp ? " \u{B7} MTP on" : ""
+            detailMenuItem.title = "Engine: llama.cpp (\(ngramNote)\(mtpNote) \u{B7} alias: \(selectedModel.alias))"
+        }
 
+        let isLlama = !selectedEngine.isStrata
+        for (engine, item) in engineItems {
+            item.state = (selectedEngine == engine) ? .on : .off
+        }
         for (profile, item) in modelItems {
             item.state = (selectedModel == profile) ? .on : .off
+            item.isEnabled = isLlama
         }
         for (preset, item) in presetItems {
             item.state = (selectedPreset == preset) ? .on : .off
+            item.isEnabled = isLlama
         }
         mtpMenuItem.state = enableMtp ? .on : .off
+        mtpMenuItem.isEnabled = isLlama
         avgTokensToggleItem.state = showAvgTokensInMenuBar ? .on : .off
         portMenuItem.title = "Port: \(port)"
         launchAtLoginItem.state = isLaunchAtLoginEnabled() ? .on : .off
@@ -753,7 +922,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         guard let sys = systemMemory() else { return }
 
         let pid = currentServerPid()
-        let modelBytes: UInt64? = pid.flatMap { processMemoryBytes(pid: $0) }
+        let modelBytes: UInt64? = pid.flatMap { processTreeMemoryBytes(rootPid: $0) }
 
         memorySamples.append(MemorySample(model: modelBytes ?? 0, system: sys.usedBytes))
         if memorySamples.count > maxMemorySamples {
@@ -779,10 +948,11 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
 
     /// Base status title without the memory suffix.
     private func baseStateTitle() -> String {
+        let activeName = selectedEngine.isStrata ? selectedEngine.shortLabel : selectedModel.shortLabel
         switch state {
         case .stopped: return "\u{25CB} Qwen4"
-        case .starting: return "\u{25D0} \(selectedModel.shortLabel)"
-        case .runningManaged: return "\u{25CF} \(selectedModel.shortLabel)"
+        case .starting: return "\u{25D0} \(activeName)"
+        case .runningManaged: return "\u{25CF} \(activeName)"
         case .runningExternal: return "\u{25CF} Qwen4"
         }
     }
@@ -829,7 +999,12 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                   http.statusCode == 200,
                   let data = data,
                   let body = String(data: data, encoding: .utf8) else { return }
-            let parsed = Self.parsePrometheus(body)
+            let parsed: ServerMetrics
+            if body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
+                parsed = Self.parseStrataMetrics(data)
+            } else {
+                parsed = Self.parsePrometheus(body)
+            }
             DispatchQueue.main.async {
                 if let p = parsed.promptTokensPerSecond, p > 0 {
                     self.metrics.promptTokensPerSecond = p
@@ -846,10 +1021,65 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                 } else if self.metrics.kvUsedTokens == nil {
                     self.metrics.kvUsedTokens = parsed.kvUsedTokens
                 }
+                if let maxCtx = parsed.kvMaxTokens, maxCtx > 0 {
+                    self.metrics.kvMaxTokens = maxCtx
+                }
                 self.updateMetricsLabels()
                 self.refreshButtonTitle()
             }
         }.resume()
+    }
+
+    private static func parseStrataMetrics(_ data: Data) -> ServerMetrics {
+        var m = ServerMetrics()
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return m
+        }
+        if let engine = root["engine"] as? [String: Any],
+           let maxCtx = engine["max_context"] as? Int {
+            m.kvMaxTokens = maxCtx
+        }
+        if let live = root["live"] as? [String: Any] {
+            if let liveTok = live["tok_s"] as? Double, liveTok > 0 {
+                m.predictedTokensPerSecond = liveTok
+            }
+            if let livePrompt = live["prefill_tok_s_mean"] as? Double, livePrompt > 0 {
+                m.promptTokensPerSecond = livePrompt
+            }
+            if let pt = live["prompt_tokens"] as? Int, pt > 0 {
+                m.kvUsedTokens = pt
+            }
+        }
+        if let totals = root["totals"] as? [String: Any] {
+            if m.predictedTokensPerSecond == nil,
+               let outTok = totals["output_tokens"] as? Double,
+               let decMs = totals["decode_ms"] as? Double,
+               outTok > 0, decMs > 0 {
+                m.predictedTokensPerSecond = outTok / (decMs / 1000.0)
+            }
+            if m.promptTokensPerSecond == nil,
+               let inTok = totals["prompt_tokens"] as? Double,
+               let prMs = totals["prompt_ms"] as? Double,
+               inTok > 0, prMs > 0 {
+                m.promptTokensPerSecond = inTok / (prMs / 1000.0)
+            }
+        }
+        if let requests = root["requests"] as? [[String: Any]], let latest = requests.first {
+            if m.predictedTokensPerSecond == nil,
+               let dec = latest["decode_tok_s"] as? Double, dec > 0 {
+                m.predictedTokensPerSecond = dec
+            }
+            if m.kvUsedTokens == nil,
+               let pt = latest["prompt_total"] as? Int, pt > 0 {
+                m.kvUsedTokens = pt
+            }
+        }
+        if m.kvUsedTokens == nil,
+           let cache = root["conversation_cache"] as? [String: Any],
+           let lastPrompt = cache["last_prompt"] as? Int, lastPrompt > 0 {
+            m.kvUsedTokens = lastPrompt
+        }
+        return m
     }
 
     private func updateMetricsLabels() {
@@ -859,15 +1089,15 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             if let p = metrics.predictedTokensPerSecond {
                 throughput += String(format: " \u{B7} %.1f tok/s gen", p)
             }
+        } else if let p = metrics.predictedTokensPerSecond {
+            throughput = String(format: "%.1f tok/s gen", p)
         }
         metricsItem.title = "Throughput: \(throughput)"
 
-        // llama.cpp 1.1.x doesn't expose a KV-usage gauge; we use n_tokens_max
-        // (largest observed sequence length) against the configured context size.
         var ctx = "\u{2014}"
         if let used = metrics.kvUsedTokens {
-            let total = selectedPreset.rawValue
-            let ratio = Double(used) / Double(total)
+            let total = metrics.kvMaxTokens ?? (selectedEngine.isStrata ? 524288 : selectedPreset.rawValue)
+            let ratio = Double(used) / Double(max(total, 1))
             let warn = ratio >= 0.9 ? " \u{26A0}\u{FE0F}" : ""
             ctx = "\(used) / \(total) tokens" + String(format: " (%.0f%%)%@", ratio * 100, warn)
         }
@@ -969,6 +1199,17 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                 self?.checkHealth()
             }
         }
+    }
+
+    @objc private func selectEngineItem(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let engine = EngineBackend(rawValue: raw),
+              selectedEngine != engine else { return }
+        selectedEngine = engine
+        lastErrorMessage = nil
+        metrics = ServerMetrics()
+        savePreferences()
+        restartIfManaged()
     }
 
     @objc private func selectModelItem(_ sender: NSMenuItem) {
@@ -1098,24 +1339,58 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     }
 
     private func startServer(isAutoRestart: Bool = false) {
-        guard let llamaServerPath = resolveLlamaServerPath() else {
-            lastErrorMessage = "Error: llama-server not found (brew install llama.cpp)"
-            writeLogMessage("[\(Date())] \(lastErrorMessage!)")
-            updateUI()
-            return
-        }
-
-        let argsResult = buildServerArguments()
+        let executablePath: String
         let args: [String]
-        switch argsResult {
-        case .success(let built):
-            args = built
-        case .failure(let err):
-            lastErrorMessage = err.localizedDescription
-            writeLogMessage("[\(Date())] \(err.localizedDescription)")
-            state = .stopped
-            updateUI()
-            return
+        var workingDir: String?
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+
+        if let strataMode = selectedEngine.strataMode {
+            guard let strataDir = resolveStrataDir() else {
+                lastErrorMessage = "Strata-Metal not installed. Click 'Install / Setup Strata-Metal\u{2026}' or switch to llama.cpp."
+                writeLogMessage("[\(Date())] \(lastErrorMessage!)")
+                state = .stopped
+                updateUI()
+                return
+            }
+            let cfgPath = strataConfigPath(in: strataDir, mode: strataMode)
+            guard FileManager.default.fileExists(atPath: cfgPath) else {
+                lastErrorMessage = "Missing Strata config \(cfgPath). Run Install / Setup Strata-Metal\u{2026}"
+                writeLogMessage("[\(Date())] \(lastErrorMessage!)")
+                state = .stopped
+                updateUI()
+                return
+            }
+            executablePath = (strataDir as NSString).appendingPathComponent(".venv/bin/python")
+            args = [
+                "-m", "serve.server",
+                "--engine", "strata",
+                "--config", cfgPath,
+                "--host", "127.0.0.1",
+                "--port", String(port),
+                "--no-api-key",
+            ]
+            workingDir = strataDir
+            env["PYTHONPATH"] = (strataDir as NSString).appendingPathComponent("terminal")
+        } else {
+            guard let llamaServerPath = resolveLlamaServerPath() else {
+                lastErrorMessage = "Error: llama-server not found (brew install llama.cpp)"
+                writeLogMessage("[\(Date())] \(lastErrorMessage!)")
+                updateUI()
+                return
+            }
+
+            switch buildServerArguments() {
+            case .success(let built):
+                executablePath = llamaServerPath
+                args = built
+            case .failure(let err):
+                lastErrorMessage = err.localizedDescription
+                writeLogMessage("[\(Date())] \(err.localizedDescription)")
+                state = .stopped
+                updateUI()
+                return
+            }
         }
 
         // Truncate the server log once per launch; app-level messages append.
@@ -1123,12 +1398,12 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         logFileHandle = FileHandle(forWritingAtPath: logPath)
 
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: llamaServerPath)
+        proc.executableURL = URL(fileURLWithPath: executablePath)
         proc.arguments = args
-
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
         proc.environment = env
+        if let wd = workingDir {
+            proc.currentDirectoryURL = URL(fileURLWithPath: wd, isDirectory: true)
+        }
 
         if let fh = logFileHandle {
             proc.standardOutput = fh
@@ -1204,7 +1479,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private func stopManagedProcessOnly() {
         autoRestartEnabled = false
         if let proc = serverProcess, proc.isRunning {
-            proc.terminate()
+            signalProcessTree(rootPid: proc.processIdentifier, signal: SIGTERM)
         }
         serverProcess = nil
         if let fh = logFileHandle {
@@ -1222,7 +1497,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             guard let pid = cachedPid ?? self.queryPidListeningOnPortSync(port: targetPort), pid != 0 else { return }
-            kill(pid, SIGTERM)
+            signalProcessTree(rootPid: pid, signal: SIGTERM)
 
             // Verify termination for up to 3 s.
             for _ in 0..<15 {
@@ -1233,7 +1508,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             }
             // Still listening: escalate.
             if let remainingPid = self.queryPidListeningOnPortSync(port: targetPort) {
-                kill(remainingPid, SIGKILL)
+                signalProcessTree(rootPid: remainingPid, signal: SIGKILL)
             }
         }
     }
@@ -1278,10 +1553,56 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     }
 
     @objc private func openLog() {
-        if !FileManager.default.fileExists(atPath: logPath) {
+        let path = activeLogPath()
+        if !FileManager.default.fileExists(atPath: path) {
             writeLogMessage("No log entries yet.")
+            NSWorkspace.shared.open(URL(fileURLWithPath: logPath))
+            return
         }
-        NSWorkspace.shared.open(URL(fileURLWithPath: logPath))
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
+    @objc private func installStrataMetal() {
+        NSApp.activate(ignoringOtherApps: true)
+        let targetDir = resolveStrataDir() ?? (NSHomeDirectory() as NSString).appendingPathComponent(".local/share/qwenspark/strata-metal")
+        let alert = NSAlert()
+        alert.messageText = "Install / Setup Strata-Metal"
+        alert.informativeText = "Clones qoder3/Strata (Apple Silicon Metal 4, macOS 26+) into:\n\(targetDir)\n\nCompiles strata, downloads PLE-Q4 + DFlash 2 + Looped v4, and reuses any existing Qwen4 IQ3_XXS GGUF."
+        alert.addButton(withTitle: "Run Setup in Terminal")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let existingGguf = (qwen4ModelsDir as NSString).appendingPathComponent(ModelProfile.qwen4IQ3XXS.ggufFilename)
+        let escapedTarget = targetDir.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedGguf = existingGguf.replacingOccurrences(of: "'", with: "'\\''")
+        let commandPath = "/tmp/qwenspark-install-strata.command"
+        let scriptContent = """
+        #!/usr/bin/env bash
+        set -euo pipefail
+        export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+        TARGET='\(escapedTarget)'
+        if [[ ! -d "$TARGET/.git" ]]; then
+          mkdir -p "$(dirname "$TARGET")"
+          git clone --depth 1 https://github.com/qoder3/Strata.git "$TARGET"
+        fi
+        cd "$TARGET"
+        EXTRA_ARGS=(--no-vision)
+        if [[ -f '\(escapedGguf)' ]]; then
+          EXTRA_ARGS+=(--existing-gguf '\(escapedGguf)')
+        fi
+        ./presets/qwen4-gsq-iq3xxs-metal/setup.sh "${EXTRA_ARGS[@]}"
+        echo ""
+        echo "Strata-Metal is ready! You can close this window and start Strata T1 from QwenSpark."
+        """
+
+        do {
+            try scriptContent.write(toFile: commandPath, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: commandPath)
+            NSWorkspace.shared.open(URL(fileURLWithPath: commandPath))
+        } catch {
+            lastErrorMessage = "Failed to launch Strata setup: \(error.localizedDescription)"
+            updateUI()
+        }
     }
 
     @objc private func downloadQwen4Weights() {

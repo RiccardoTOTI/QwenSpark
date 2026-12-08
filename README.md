@@ -4,11 +4,12 @@
   <img src="./docs/qwenspark-menu.webp" alt="QwenSpark macOS menu bar UI with live memory graph" width="360" />
 </p>
 
-Lightweight, zero-dependency local LLM inference toolkit for **24 GB Apple Silicon Macs** (tested on **MacBook Pro M4 Pro, 24 GB unified memory, macOS**) powered by **`Qwen4-35B-A3B` GSQ-RCO**, **`llama.cpp`** native **NVMe SSD streaming (`--load-mode mmap --lazy-mode on --ple`)**, and the **`pi`** coding harness.
+Lightweight, zero-dependency local LLM inference toolkit for **24 GB Apple Silicon Macs** (tested on **MacBook Pro M4 Pro, 24 GB unified memory, macOS**) powered by **`Qwen4-35B-A3B` GSQ-RCO**, dual-engine support (**`Strata-Metal`** Metal 4 up to **~105 tok/s** & **512K context** as default, plus **`llama.cpp`** NVMe SSD streaming), and the **`pi`** coding harness.
 
-Supported Qwen4 quantization profiles out of the box (`ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF` — 35B MoE, 3B active + 20.5B SSD-streamed n-gram table, hybrid Gated DeltaNet + Qwen Sparse Attention):
-- **`IQ3_XXS`** *(recommended)* — 14.03 GB Metal GPU footprint, 100.2% BF16 recovery, 64K daily / 128K viable.
-- **`IQ3_S`** *(optional)* — 15.11 GB Metal GPU footprint.
+Supported engines & quantization profiles out of the box (`ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF` — 35B MoE, 3B active + 20.5B SSD-streamed n-gram table, hybrid Gated DeltaNet + Qwen Sparse Attention):
+- **`Strata-Metal T=1`** *(default, macOS 26+ Metal 4)* — **~104.7 tok/s** with DFlash 2 speculative decoding, **512K** native `MFlashKV` context, ~12.2 GB RSS.
+- **`Strata-Metal Looped T=3`** *(macOS 26+ Metal 4)* — **~92.1 tok/s**, **512K** context, ultra-low **~7.4 GB** RSS, `-22%` thinking tokens on long-context coding.
+- **`llama.cpp`** *(Homebrew, macOS 13+)* — **~45–49 tok/s**, `IQ3_XXS` (14.0 GB Metal, recommended) or `IQ3_S` (15.1 GB), `32K / 64K / 128K` context (`q4_0` KV).
 
 Includes:
 1. **One-Command macOS Installer (`install.sh`)** — checks/optionally installs Homebrew and Node.js 22, installs/verifies `llama-server` (`brew install llama.cpp`) and `pi` harness, builds and installs `QwenSpark.app` into `/Applications`, registers `qwen4-35b-a3b` under the `llama-cpp` provider, and configures calibrated auto-compaction.
@@ -143,16 +144,16 @@ To launch automatically on login, use the **Start at Login** menu item (or add `
 - **`◐ ...`** — loading weights
 - **`○ Qwen4`** — stopped
 - **Memory & Avg tok/s:** the menu bar displays live model memory and average generation speed (`● Qwen4 XXS · 14.0 GB · 45.2 tok/s`, toggleable via "Show Avg tok/s in Menu Bar"). Opening the menu shows a full-width aligned history chart (model vs system-wide memory) sampled via zero-overhead `proc_pid_rusage`, plus current values: `Model memory: X.X GB of 24.0 GB (NN%)` and system used/free/compressed.
-- **Model Profile:** switch between `Qwen4-35B-A3B (IQ3_XXS)` and `Qwen4-35B-A3B (IQ3_S)` (persisted across restarts)
-- **Context Window:** `32K` / `64K` / `128K` (`q4_0` KV cache)
-- **Qwen4 Speculative MTP (+0.5 GB VRAM):** toggle `--spec-type draft-mtp --spec-draft-n-max 2`
-- **Port:** configurable llama-server port (default `8080`); changing it restarts an app-managed server automatically
-- **Throughput:** live prompt/generation tok/s from llama-server `/metrics` (the app starts managed servers with `--metrics`)
-- **KV context:** largest observed sequence length vs. the configured context size (⚠️ above 90%)
+- **Inference Engine:** switch between **`Strata-Metal T=1`** *(default, ~105 tok/s, 512K)*, **`Strata-Metal Looped T=3`** *(~92 tok/s, 7.4 GB RSS, 512K)*, and **`llama.cpp`** *(~47 tok/s, 128K)* directly from the menu bar
+- **Model Profile (`llama.cpp`):** switch between `Qwen4-35B-A3B (IQ3_XXS)` and `Qwen4-35B-A3B (IQ3_S)` (persisted across restarts)
+- **Context Window (`llama.cpp`):** `32K` / `64K` / `128K` (`q4_0` KV cache)
+- **Qwen4 Speculative MTP (+0.5 GB VRAM):** toggle `--spec-type draft-mtp --spec-draft-n-max 2` (`llama.cpp`)
+- **Port:** configurable server port (default `8080`, shared across engines); changing it restarts a managed server automatically
+- **Throughput & KV context:** live prompt/generation tok/s and KV context usage parsed from both Strata-Metal JSON `/metrics` and `llama-server` Prometheus `/metrics`
 - **Crash auto-restart:** an app-managed server that exits unexpectedly is relaunched up to 3 times with backoff
 - **Memory alerts:** a warning appears when system memory pressure exceeds 85%
-- **Download Qwen4 Weights…:** launches an interactive picker (`IQ3_XXS` / `IQ3_S` + `BF16` / `Q8_0` n-gram PLE) and runs the bundled `download_qwen4.sh` inside Terminal with live progress
-- **Open Server Log** (`/tmp/qwenspark-llama-server.log`), **Open Models Folder** (`~/.local/share/local-llm/models/qwen4-35b-a3b`), **Start at Login**, **Quit**.
+- **Download Qwen4 Weights… / Install Strata-Metal…:** interactive Terminal installers for Qwen4 GGUF + n-gram PLE weights and `qoder3/Strata` Metal 4
+- **Open Server Log** (`/tmp/qwenspark-llama-server.log` or active Strata log), **Open Models Folder** (`~/.local/share/local-llm/models/qwen4-35b-a3b`), **Start at Login**, **Quit**.
 
 ---
 
@@ -253,16 +254,17 @@ QwenSpark/
 PYTHONPATH=. python3 benchmarks/run_pi_eval.py
 ```
 
-Results on **MacBook Pro M4 Pro (24 GB unified RAM)** with **Qwen4-35B-A3B `IQ3_XXS`** (128K context, SSD PLE, ~45–49 tok/s):
+Results on **MacBook Pro M4 Pro (24 GB unified RAM, macOS 27.2.1)** with **Qwen4-35B-A3B `IQ3_XXS`**:
 
-| Task | Tool Calls | Total Tokens | Wall Time | Verified |
-|---|---:|---:|---:|---|
-| `bugfix_single_file` | 5 | 8,327 | **10.1s** | **PASS** |
-| `multifile_feature_and_fix` | 8 | 11,102 | **20.4s** | **PASS** |
-| `stateful_lru_cache_edges` | 5 | 11,087 | **16.3s** | **PASS** |
-| `long_context_20_modules` | 11 | 27,731 | **29.0s** | **PASS** |
-| **Total** | **29** | **58,247** | **avg 19.0s** | **4/4 PASS (100%)** |
+| Task | **`Strata-Metal T=1`** (512K, ~104.7 tok/s, 12.2 GB RSS) | `llama.cpp` (128K, ~45–49 tok/s, ~14 GB) | `Strata-Metal Looped T=3` (512K, ~92.1 tok/s, 7.4 GB RSS) | Verified |
+|---|---|---|---|---|
+| `bugfix_single_file` | **9.0s** (4 calls, 8,253 tok) | 10.1s (5 calls, 8,327 tok) | 21.3s (8 calls, 12,745 tok) | **PASS** |
+| `multifile_feature_and_fix` | **15.6s** (7 calls, 11,033 tok) | 20.4s (8 calls, 11,102 tok) | 32.5s (8 calls, 13,648 tok) | **PASS** |
+| `stateful_lru_cache_edges` | **15.7s** (5 calls, 10,830 tok) | 16.3s (5 calls, 11,087 tok) | 26.3s (5 calls, 10,951 tok) | **PASS** |
+| `long_context_20_modules` | **26.3s** (11 calls, 27,170 tok) | 29.0s (11 calls, 27,731 tok) | 35.8s (9 calls, **21,526 tok**) | **PASS** |
+| **Average / Score** | **avg 16.7s · 4/4 PASS** | **avg 19.0s · 4/4 PASS** | **avg 29.0s · 4/4 PASS** | **100%** |
 
 ### Key Takeaways
-- **SSD-streamed PLE (`--load-mode mmap --lazy-mode on --ple`)** unlocks 35B+20B-engram class models like `Qwen4-35B-A3B` on 24 GB unified memory at ~45–49 tok/s without sacrificing 128K context length.
-- **Native OpenAI `tool_calls` + `pi` harness** achieve 4/4 PASS in an average of 19.0s per task.
+- **`Strata-Metal T=1` + DFlash 2** is **>2× faster in pure decode (`104.7 tok/s`)**, **12% faster end-to-end on `pi` agentic coding (`16.7s` vs `19.0s`)**, uses **less RAM (`12.2 GB`)**, and unlocks **512K context** via `MFlashKV` on a 24 GB Mac.
+- **`Strata-Metal Looped T=3`** cuts RSS down to **~7.4 GB** and trims **22% thinking tokens** on long-context tasks when memory is tight.
+- **`llama.cpp` SSD-streamed PLE (`--load-mode mmap --lazy-mode on --ple`)** remains a zero-build Homebrew fallback that works on macOS 13+.
