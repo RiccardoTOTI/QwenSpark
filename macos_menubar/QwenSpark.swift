@@ -1030,53 +1030,79 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         }.resume()
     }
 
+    private static func jsonDouble(_ value: Any?) -> Double? {
+        if let n = value as? NSNumber { return n.doubleValue }
+        if let d = value as? Double { return d }
+        if let i = value as? Int { return Double(i) }
+        return nil
+    }
+
+    private static func jsonInt(_ value: Any?) -> Int? {
+        if let n = value as? NSNumber { return n.intValue }
+        if let i = value as? Int { return i }
+        if let d = value as? Double { return Int(d) }
+        return nil
+    }
+
     private static func parseStrataMetrics(_ data: Data) -> ServerMetrics {
         var m = ServerMetrics()
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return m
         }
         if let engine = root["engine"] as? [String: Any],
-           let maxCtx = engine["max_context"] as? Int {
+           let maxCtx = jsonInt(engine["max_context"]) {
             m.kvMaxTokens = maxCtx
         }
+
+        // Default to 0.0 / 0 while idle before the first request, matching llama-server.
+        m.promptTokensPerSecond = 0.0
+        m.predictedTokensPerSecond = 0.0
+        m.kvUsedTokens = 0
+
         if let live = root["live"] as? [String: Any] {
-            if let liveTok = live["tok_s"] as? Double, liveTok > 0 {
+            if let liveTok = jsonDouble(live["tok_s"]), liveTok > 0 {
                 m.predictedTokensPerSecond = liveTok
             }
-            if let livePrompt = live["prefill_tok_s_mean"] as? Double, livePrompt > 0 {
+            if let livePrompt = jsonDouble(live["prefill_tok_s_mean"]), livePrompt > 0 {
                 m.promptTokensPerSecond = livePrompt
             }
-            if let pt = live["prompt_tokens"] as? Int, pt > 0 {
+            if let pt = jsonInt(live["prompt_tokens"]), pt > 0 {
                 m.kvUsedTokens = pt
             }
         }
         if let totals = root["totals"] as? [String: Any] {
-            if m.predictedTokensPerSecond == nil,
-               let outTok = totals["output_tokens"] as? Double,
-               let decMs = totals["decode_ms"] as? Double,
+            if (m.predictedTokensPerSecond ?? 0) <= 0,
+               let outTok = jsonDouble(totals["output_tokens"]),
+               let decMs = jsonDouble(totals["decode_ms"]),
                outTok > 0, decMs > 0 {
                 m.predictedTokensPerSecond = outTok / (decMs / 1000.0)
             }
-            if m.promptTokensPerSecond == nil,
-               let inTok = totals["prompt_tokens"] as? Double,
-               let prMs = totals["prompt_ms"] as? Double,
+            if (m.promptTokensPerSecond ?? 0) <= 0,
+               let inTok = jsonDouble(totals["prompt_tokens"]),
+               let prMs = jsonDouble(totals["prompt_ms"]),
                inTok > 0, prMs > 0 {
                 m.promptTokensPerSecond = inTok / (prMs / 1000.0)
             }
         }
         if let requests = root["requests"] as? [[String: Any]], let latest = requests.first {
-            if m.predictedTokensPerSecond == nil,
-               let dec = latest["decode_tok_s"] as? Double, dec > 0 {
+            if (m.predictedTokensPerSecond ?? 0) <= 0,
+               let dec = jsonDouble(latest["decode_tok_s"]), dec > 0 {
                 m.predictedTokensPerSecond = dec
             }
-            if m.kvUsedTokens == nil,
-               let pt = latest["prompt_total"] as? Int, pt > 0 {
+            if (m.promptTokensPerSecond ?? 0) <= 0,
+               let prRead = jsonDouble(latest["prompt_read"]),
+               let prMs = jsonDouble(latest["prompt_ms"]),
+               prRead > 0, prMs > 0 {
+                m.promptTokensPerSecond = prRead / (prMs / 1000.0)
+            }
+            if (m.kvUsedTokens ?? 0) <= 0,
+               let pt = jsonInt(latest["prompt_total"]), pt > 0 {
                 m.kvUsedTokens = pt
             }
         }
-        if m.kvUsedTokens == nil,
+        if (m.kvUsedTokens ?? 0) <= 0,
            let cache = root["conversation_cache"] as? [String: Any],
-           let lastPrompt = cache["last_prompt"] as? Int, lastPrompt > 0 {
+           let lastPrompt = jsonInt(cache["last_prompt"]), lastPrompt > 0 {
             m.kvUsedTokens = lastPrompt
         }
         return m
