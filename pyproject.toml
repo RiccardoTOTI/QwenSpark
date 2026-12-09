@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qwenspark"
-version = "2.3.0"
+version = "2.3.1"
 description = "QwenSpark — Apple Silicon Qwen4-35B-A3B menu bar control center, llama.cpp SSD streaming setup, and coding benchmarks"
 requires-python = ">=3.11"
 dependencies = []

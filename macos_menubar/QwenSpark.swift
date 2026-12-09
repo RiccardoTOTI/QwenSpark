@@ -1830,8 +1830,10 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         else
           echo "Updating existing Strata-Metal checkout at $TARGET -> $REPO_URL ($BRANCH)..."
           git -C "$TARGET" remote set-url origin "$REPO_URL"
-          git -C "$TARGET" fetch --depth 1 origin "$BRANCH"
-          git -C "$TARGET" checkout -B "$BRANCH" "origin/$BRANCH"
+          git -C "$TARGET" config remote.origin.fetch "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+          git -C "$TARGET" fetch --depth 1 origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+          git -C "$TARGET" checkout -B "$BRANCH" "refs/remotes/origin/$BRANCH"
+          git -C "$TARGET" branch --set-upstream-to="origin/$BRANCH" "$BRANCH" >/dev/null 2>&1 || true
         fi
         cd "$TARGET"
 
