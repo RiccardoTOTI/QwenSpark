@@ -195,18 +195,41 @@ Measured on **MacBook Pro M4 Pro (24 GB unified RAM)** with `Qwen4-35B-A3B GSQ-R
 ### `pi` Harness Evaluation (`benchmarks/run_pi_eval.py`)
 
 ```bash
-PYTHONPATH=. python3 benchmarks/run_pi_eval.py --model qwenspark/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS --thinking high
+PYTHONPATH=. python3 benchmarks/run_pi_eval.py --model strata-metal/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS --thinking high
 ```
 
-Previously measured on **MacBook Pro M4 Pro (24 GB unified RAM, macOS 27.2.1)** with **Qwen4-35B-A3B `IQ3_XXS`** (upstream `Strata-Metal` baseline vs. `llama.cpp`):
+*(Use `--model qwenspark/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS` if your `~/.pi/agent/models.json` uses the `qwenspark` provider name from Section 3.)*
 
-| Task | **`Strata-Metal T=1`** (512K, ~104.7 tok/s, 12.2 GB RSS) | `llama.cpp` (128K, ~45–49 tok/s, ~14 GB) | `Strata-Metal Looped T=3` (512K, ~92.1 tok/s, 7.4 GB RSS) | Verified |
-|---|---|---|---|---|
-| `bugfix_single_file` | **9.0s** (4 calls, 8,253 tok) | 10.1s (5 calls, 8,327 tok) | 21.3s (8 calls, 12,745 tok) | **PASS** |
-| `multifile_feature_and_fix` | **15.6s** (7 calls, 11,033 tok) | 20.4s (8 calls, 11,102 tok) | 32.5s (8 calls, 13,648 tok) | **PASS** |
-| `stateful_lru_cache_edges` | **15.7s** (5 calls, 10,830 tok) | 16.3s (5 calls, 11,087 tok) | 26.3s (5 calls, 10,951 tok) | **PASS** |
-| `long_context_20_modules` | **26.3s** (11 calls, 27,170 tok) | 29.0s (11 calls, 27,731 tok) | 35.8s (9 calls, **21,526 tok**) | **PASS** |
-| **Average / Score** | **avg 16.7s · 4/4 PASS** | **avg 19.0s · 4/4 PASS** | **avg 29.0s · 4/4 PASS** | **100%** |
+Measured on **MacBook Pro M4 Pro (24 GB unified RAM, macOS 27.2.1)** with **Qwen4-35B-A3B `GSQ-RCO-IQ3_XXS`** (`--thinking high`):
+
+| Task | **`Strata-Metal T=1` (`RiccardoTOTI` fork, 512K)** | Upstream `Strata-Metal T=1` (512K, ~104.7 tok/s, 12.2 GB RSS) | `llama.cpp` (128K, ~45–49 tok/s, ~14 GB) | `Strata-Metal Looped T=3` (512K, ~92.1 tok/s, 7.4 GB RSS) | Verified |
+|---|---|---|---|---|---|
+| `bugfix_single_file` | 13.7s (4 calls, 0 failed, 6,908 tok) | **9.0s** (4 calls, 8,253 tok) | 10.1s (5 calls, 8,327 tok) | 21.3s (8 calls, 12,745 tok) | **PASS** |
+| `multifile_feature_and_fix` | **15.1s** (5 calls, 1 failed, 11,389 tok) | 15.6s (7 calls, 11,033 tok) | 20.4s (8 calls, 11,102 tok) | 32.5s (8 calls, 13,648 tok) | **PASS** |
+| `stateful_lru_cache_edges` | **13.1s** (5 calls, 1 failed, 11,183 tok) | 15.7s (5 calls, 10,830 tok) | 16.3s (5 calls, 11,087 tok) | 26.3s (5 calls, 10,951 tok) | **PASS** |
+| `long_context_20_modules` | **14.9s** (6 calls, 0 failed, 13,428 tok) | 26.3s (11 calls, 27,170 tok) | 29.0s (11 calls, 27,731 tok) | 35.8s (9 calls, 21,526 tok) | **PASS** |
+| **Average / Score** | **avg 14.2s · 4/4 PASS** *(56.8s total, 42,908 tok)* | avg 16.7s · 4/4 PASS | avg 19.0s · 4/4 PASS | avg 29.0s · 4/4 PASS | **100%** |
+
+#### `Strata-Metal` Engine Launch Command Used
+
+```bash
+<strata_dir>/build-q4-metal/strata --serve \
+  --pack <model_dir>/pack \
+  --native <model_dir>/trunk40.gguf \
+  --native-dense-gguf <model_dir>/trunk40.gguf \
+  --ple-gguf <model_dir>/Qwen4-35B-A3B-PLE-Q4.gguf \
+  --expert-profile <model_dir>/expert-profile-en-code-ru.bin \
+  --expert-cache 64 --mmap-experts --prefill auto --max-context 524288 \
+  --prompt-cache-root 1024 --prompt-cache-spread \
+  --conversation-cache-mib 1024 --conversation-cache-slots 2 \
+  --conversation-cache-min-tokens 512 --conversation-cache-min-free-mib 384 \
+  --conversation-spill-dir <model_dir>/spill --conversation-spill-mib 12288 --conversation-spill-persist \
+  --spec 8 --draft dflash2 --draft-model <model_dir>/dflash2-q4_0-sel4.pack --draft-fallback none \
+  --mtp-draft-vocab <model_dir>/vocabs/draft_vocab_en_code_ru_85k.bin \
+  --draft-conf 0.35 --draft-tap block-input \
+  --draft-costs ~/.config/strata/draft-costs/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-bd71564af6ed.costs \
+  --draft-costs-key "engine file 5674456 bytes"
+```
 
 ### Key Takeaways
 - **`Strata-Metal T=1` (`RiccardoTOTI/strata-metal` + Metal 4 Boost + DFlash 2)** reaches **`135.3 tok/s`** mean decode (`+67.9%` over upstream `qoder3/Strata`, nearly **3× faster than `llama.cpp`**), runs **100% lossless with `0` host cuts** at `12.7 GB` Resident arena (`~16.5 GB` RSS) — or switch to **`Balanced (9.5 GB)`** right from the menu bar to save `~4 GB` RAM — and unlocks **512K context** via `MFlashKV`.
