@@ -364,8 +364,8 @@ enum EngineBackend: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .strataT1: return "Strata-Metal T=1 (105 tok/s \u{B7} 512K \u{B7} Default)"
-        case .strataT3: return "Strata-Metal Looped T=3 (92 tok/s \u{B7} 7.5 GB \u{B7} 512K)"
+        case .strataT1: return "Strata-Metal T=1 (135 tok/s \u{B7} 512K \u{B7} Default)"
+        case .strataT3: return "Strata-Metal Looped T=3 (92+ tok/s \u{B7} 7.5 GB \u{B7} 512K)"
         case .llamaCpp: return "llama.cpp (47 tok/s \u{B7} 128K \u{B7} Homebrew)"
         }
     }
@@ -394,6 +394,32 @@ enum EngineBackend: String, CaseIterable {
     }
 }
 
+enum StrataArenaProfile: String, CaseIterable {
+    case resident = "resident"
+    case balanced = "balanced"
+
+    var label: String {
+        switch self {
+        case .resident: return "Resident Zero-Cut (12.7 GB \u{B7} ~135 tok/s \u{B7} Lossless)"
+        case .balanced: return "Balanced (9.5 GB \u{B7} ~12.5 GB RSS)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .resident: return "Zero-Cut 12.7 GB"
+        case .balanced: return "Balanced 9.5 GB"
+        }
+    }
+
+    var arenaGB: String {
+        switch self {
+        case .resident: return "12.7"
+        case .balanced: return "9.5"
+        }
+    }
+}
+
 /// Parsed server /metrics values (Prometheus for llama-server, JSON for Strata-Metal).
 private struct ServerMetrics {
     var promptTokensPerSecond: Double?
@@ -414,6 +440,8 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private let defaultsModelKey = "QwenSpark.selectedModel"
     private let defaultsContextKey = "QwenSpark.selectedContext"
     private let defaultsMtpKey = "QwenSpark.enableMtp"
+    private let defaultsStrataBoostKey = "QwenSpark.enableMetal4Boost"
+    private let defaultsStrataArenaKey = "QwenSpark.selectedStrataArena"
     private let defaultsTokInBarKey = "QwenSpark.showAvgTokensInMenuBar"
     private let defaultsPortKey = "QwenSpark.port"
 
@@ -446,6 +474,9 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var detailMenuItem: NSMenuItem!
     private var toggleMenuItem: NSMenuItem!
     private var engineItems: [EngineBackend: NSMenuItem] = [:]
+    private var strataOptionsItem: NSMenuItem!
+    private var metal4BoostMenuItem: NSMenuItem!
+    private var strataArenaItems: [StrataArenaProfile: NSMenuItem] = [:]
     private var llamaOptionsItem: NSMenuItem!
     private var modelItems: [ModelProfile: NSMenuItem] = [:]
     private var presetItems: [ContextPreset: NSMenuItem] = [:]
@@ -458,6 +489,8 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var selectedModel: ModelProfile = .qwen4IQ3XXS
     private var selectedPreset: ContextPreset = .ctx64k
     private var enableMtp: Bool = false
+    private var enableMetal4Boost: Bool = true
+    private var selectedStrataArena: StrataArenaProfile = .resident
     private var state: ServerState = .stopped
     private var healthCheckInFlight = false
     private var lastErrorMessage: String?
@@ -468,6 +501,31 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             return (custom as NSString).expandingTildeInPath
         }
         return (NSHomeDirectory() as NSString).appendingPathComponent(".local/share/local-llm/models/qwen4-35b-a3b")
+    }
+
+    private var strataRepoSlug: String {
+        let raw = ProcessInfo.processInfo.environment["STRATA_METAL_REPO"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? "RiccardoTOTI/strata-metal" : raw
+    }
+
+    private var strataBranch: String {
+        let raw = ProcessInfo.processInfo.environment["STRATA_METAL_BRANCH"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? "main" : raw
+    }
+
+    private func resolveStrataBinary(in dir: String) -> String? {
+        let fm = FileManager.default
+        let candidates = [
+            (dir as NSString).appendingPathComponent("bin/strata"),
+            (dir as NSString).appendingPathComponent("build-q4-metal/strata"),
+        ].filter { fm.isExecutableFile(atPath: $0) }
+        guard !candidates.isEmpty else { return nil }
+        if candidates.count == 1 { return candidates[0] }
+        return candidates.max { a, b in
+            let da = (try? fm.attributesOfItem(atPath: a)[.modificationDate] as? Date) ?? .distantPast
+            let db = (try? fm.attributesOfItem(atPath: b)[.modificationDate] as? Date) ?? .distantPast
+            return da < db
+        }
     }
 
     private func resolveStrataDir() -> String? {
@@ -483,9 +541,8 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         ])
         let fm = FileManager.default
         for dir in candidates {
-            let bin = (dir as NSString).appendingPathComponent("build-q4-metal/strata")
             let py = (dir as NSString).appendingPathComponent(".venv/bin/python")
-            if fm.isExecutableFile(atPath: bin) && fm.isExecutableFile(atPath: py) {
+            if resolveStrataBinary(in: dir) != nil && fm.isExecutableFile(atPath: py) {
                 return dir
             }
         }
@@ -498,12 +555,60 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
 
     private func activeLogPath() -> String {
         if let mode = selectedEngine.strataMode, let dir = resolveStrataDir() {
-            let engineLog = (dir as NSString).appendingPathComponent("models/qwen4-gsq-iq3xxs/logs/gsq-iq3xxs-\(mode).log")
-            if FileManager.default.fileExists(atPath: engineLog) {
-                return engineLog
+            let logNames = (mode == "t3")
+                ? ["gsq-iq3xxs-looped-t3.log", "gsq-iq3xxs-t3.log"]
+                : ["gsq-iq3xxs-\(mode).log"]
+            for name in logNames {
+                let engineLog = (dir as NSString).appendingPathComponent("models/qwen4-gsq-iq3xxs/logs/\(name)")
+                if FileManager.default.fileExists(atPath: engineLog) {
+                    return engineLog
+                }
             }
         }
         return logPath
+    }
+
+    /// Generates a temporary runtime Strata config overlaying Metal 4 Boost flags,
+    /// selected T=1 expert arena size, and the resolved `strata` binary path without
+    /// mutating the user's on-disk `config-<mode>.json`.
+    private func prepareStrataRuntimeConfig(baseConfigPath: String, strataDir: String, mode: String) -> String {
+        guard let raw = try? Data(contentsOf: URL(fileURLWithPath: baseConfigPath)),
+              var cfg = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] else {
+            return baseConfigPath
+        }
+        if let bin = resolveStrataBinary(in: strataDir) {
+            cfg["exe"] = bin
+        }
+        var cfgEnv = (cfg["env"] as? [String: Any]) ?? [:]
+        if enableMetal4Boost {
+            cfgEnv["STRATA_METAL_ZERO_CUT"] = "1"
+            cfgEnv["STRATA_METAL_KV_HOT_NOCUT"] = "1"
+            cfgEnv["STRATA_METAL_HC_MMA"] = "2"
+            cfgEnv["STRATA_METAL_DENSE_MMA"] = "1"
+            cfgEnv["STRATA_METAL_MOE_F16"] = "1"
+        } else {
+            cfgEnv["STRATA_METAL_ZERO_CUT"] = "0"
+            cfgEnv["STRATA_METAL_KV_HOT_NOCUT"] = "0"
+            cfgEnv["STRATA_METAL_HC_MMA"] = "0"
+            cfgEnv["STRATA_METAL_DENSE_MMA"] = "0"
+            cfgEnv["STRATA_METAL_MOE_F16"] = "0"
+        }
+        let ramGiB = Double(totalPhysicalMemory) / (1024.0 * 1024.0 * 1024.0)
+        if mode == "t1" && ramGiB >= 22.0 {
+            cfgEnv["STRATA_METAL_ARENA_GB"] = selectedStrataArena.arenaGB
+        }
+        cfg["env"] = cfgEnv
+
+        let outPath = "/tmp/qwenspark-strata-config-\(mode).json"
+        if let encoded = try? JSONSerialization.data(withJSONObject: cfg, options: [.prettyPrinted, .sortedKeys]) {
+            do {
+                try encoded.write(to: URL(fileURLWithPath: outPath), options: .atomic)
+                return outPath
+            } catch {
+                return baseConfigPath
+            }
+        }
+        return baseConfigPath
     }
 
     private func resolveLlamaServerPath() -> String? {
@@ -562,6 +667,18 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             selectedPreset = parsedCtx
         }
         enableMtp = defaults.bool(forKey: defaultsMtpKey)
+        if defaults.object(forKey: defaultsStrataBoostKey) != nil {
+            enableMetal4Boost = defaults.bool(forKey: defaultsStrataBoostKey)
+        } else {
+            enableMetal4Boost = true
+        }
+        if let rawArena = defaults.string(forKey: defaultsStrataArenaKey),
+           let parsedArena = StrataArenaProfile(rawValue: rawArena) {
+            selectedStrataArena = parsedArena
+        } else {
+            let ramGiB = Double(totalPhysicalMemory) / (1024.0 * 1024.0 * 1024.0)
+            selectedStrataArena = (ramGiB >= 22.0) ? .resident : .balanced
+        }
         if defaults.object(forKey: defaultsTokInBarKey) != nil {
             showAvgTokensInMenuBar = defaults.bool(forKey: defaultsTokInBarKey)
         }
@@ -577,6 +694,8 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         defaults.set(selectedModel.rawValue, forKey: defaultsModelKey)
         defaults.set(selectedPreset.rawValue, forKey: defaultsContextKey)
         defaults.set(enableMtp, forKey: defaultsMtpKey)
+        defaults.set(enableMetal4Boost, forKey: defaultsStrataBoostKey)
+        defaults.set(selectedStrataArena.rawValue, forKey: defaultsStrataArenaKey)
         defaults.set(showAvgTokensInMenuBar, forKey: defaultsTokInBarKey)
         defaults.set(port, forKey: defaultsPortKey)
     }
@@ -629,6 +748,40 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             menu.addItem(item)
             engineItems[engine] = item
         }
+
+        let strataSubmenu = NSMenu()
+        let boostHeader = NSMenuItem(title: "Metal 4 Optimizations", action: nil, keyEquivalent: "")
+        boostHeader.isEnabled = false
+        strataSubmenu.addItem(boostHeader)
+
+        metal4BoostMenuItem = NSMenuItem(
+            title: "Metal 4 Boost (Zero-Cut + MMA + MoE FP16)",
+            action: #selector(toggleMetal4Boost),
+            keyEquivalent: ""
+        )
+        metal4BoostMenuItem.target = self
+        strataSubmenu.addItem(metal4BoostMenuItem)
+
+        strataSubmenu.addItem(.separator())
+        let arenaHeader = NSMenuItem(title: "T=1 Expert Arena (24 GB+ RAM)", action: nil, keyEquivalent: "")
+        arenaHeader.isEnabled = false
+        strataSubmenu.addItem(arenaHeader)
+        for arena in StrataArenaProfile.allCases {
+            let item = NSMenuItem(
+                title: arena.label,
+                action: #selector(selectStrataArenaItem(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = arena.rawValue
+            strataSubmenu.addItem(item)
+            strataArenaItems[arena] = item
+        }
+
+        strataOptionsItem = NSMenuItem(title: "Strata-Metal Options", action: nil, keyEquivalent: "")
+        strataOptionsItem.image = sfIcon("slider.horizontal.3")
+        strataOptionsItem.submenu = strataSubmenu
+        menu.addItem(strataOptionsItem)
 
         let llamaSubmenu = NSMenu()
         let modelHeader = NSMenuItem(title: "Quantization", action: nil, keyEquivalent: "")
@@ -728,7 +881,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         toolsSubmenu.addItem(.separator())
 
         let installStrataItem = NSMenuItem(
-            title: "Install / Setup Strata-Metal\u{2026}",
+            title: "Install / Update Strata-Metal\u{2026}",
             action: #selector(installStrataMetal),
             keyEquivalent: ""
         )
@@ -839,7 +992,9 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             if let dir = resolveStrataDir(), let mode = selectedEngine.strataMode,
                FileManager.default.fileExists(atPath: strataConfigPath(in: dir, mode: mode)) {
                 let depthNote = (selectedEngine == .strataT3) ? "Looped T=3" : "Stock T=1"
-                detailMenuItem.title = "Strata-Metal \u{B7} \(depthNote) \u{B7} DFlash 2 \u{B7} 512K MFlashKV"
+                let boostNote = enableMetal4Boost ? " \u{B7} Metal 4 Boost" : ""
+                let arenaNote = (selectedEngine == .strataT1) ? " \u{B7} \(selectedStrataArena.shortLabel)" : ""
+                detailMenuItem.title = "Strata-Metal \u{B7} \(depthNote)\(boostNote)\(arenaNote) \u{B7} 512K"
             } else {
                 detailMenuItem.title = "Strata-Metal not installed (Tools & Setup \u{2192} Install Strata-Metal\u{2026})"
             }
@@ -852,6 +1007,13 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         let isLlama = !selectedEngine.isStrata
         for (engine, item) in engineItems {
             item.state = (selectedEngine == engine) ? .on : .off
+        }
+        strataOptionsItem.isHidden = isLlama
+        metal4BoostMenuItem.state = enableMetal4Boost ? .on : .off
+        let isT1 = (selectedEngine == .strataT1)
+        for (arena, item) in strataArenaItems {
+            item.state = (selectedStrataArena == arena) ? .on : .off
+            item.isEnabled = isT1
         }
         llamaOptionsItem.isHidden = !isLlama
         for (profile, item) in modelItems {
@@ -1294,6 +1456,22 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         restartIfManaged()
     }
 
+    @objc private func toggleMetal4Boost() {
+        enableMetal4Boost.toggle()
+        savePreferences()
+        restartIfManaged()
+    }
+
+    @objc private func selectStrataArenaItem(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let arena = StrataArenaProfile(rawValue: raw),
+              selectedStrataArena != arena else { return }
+        selectedStrataArena = arena
+        lastErrorMessage = nil
+        savePreferences()
+        restartIfManaged()
+    }
+
     @objc private func changePort() {
         let alert = NSAlert()
         alert.messageText = "Change llama-server port"
@@ -1417,11 +1595,12 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                 updateUI()
                 return
             }
+            let runtimeCfgPath = prepareStrataRuntimeConfig(baseConfigPath: cfgPath, strataDir: strataDir, mode: strataMode)
             executablePath = (strataDir as NSString).appendingPathComponent(".venv/bin/python")
             args = [
                 "-m", "serve.server",
                 "--engine", "strata",
-                "--config", cfgPath,
+                "--config", runtimeCfgPath,
                 "--host", "127.0.0.1",
                 "--port", String(port),
                 "--no-api-key",
@@ -1621,9 +1800,11 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     @objc private func installStrataMetal() {
         NSApp.activate(ignoringOtherApps: true)
         let targetDir = resolveStrataDir() ?? (NSHomeDirectory() as NSString).appendingPathComponent(".local/share/qwenspark/strata-metal")
+        let repoSlug = strataRepoSlug
+        let branch = strataBranch
         let alert = NSAlert()
-        alert.messageText = "Install / Setup Strata-Metal"
-        alert.informativeText = "Clones qoder3/Strata (Apple Silicon Metal 4, macOS 26+) into:\n\(targetDir)\n\nCompiles strata, downloads PLE-Q4 + DFlash 2 + Looped v4, and reuses any existing Qwen4 IQ3_XXS GGUF."
+        alert.messageText = "Install / Update Strata-Metal"
+        alert.informativeText = "Installs or updates \(repoSlug) (\(branch), latest release — Metal 4 fork with Zero-Cut, simdgroup_matrix HC/Dense, FP16 IQ MoE, and MFlashKV hot-pool zero-cut) into:\n\(targetDir)\n\nDownloads the latest prebuilt macOS arm64 Metal 4 binary from GitHub Releases (falls back to source build if unavailable), downloads PLE-Q4 + DFlash 2 + Looped v4, and preserves any existing models/ or Qwen4 IQ3_XXS GGUF."
         alert.addButton(withTitle: "Run Setup in Terminal")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -1631,24 +1812,76 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         let existingGguf = (qwen4ModelsDir as NSString).appendingPathComponent(ModelProfile.qwen4IQ3XXS.ggufFilename)
         let escapedTarget = targetDir.replacingOccurrences(of: "'", with: "'\\''")
         let escapedGguf = existingGguf.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedRepo = repoSlug.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedBranch = branch.replacingOccurrences(of: "'", with: "'\\''")
         let commandPath = "/tmp/qwenspark-install-strata.command"
         let scriptContent = """
         #!/usr/bin/env bash
         set -euo pipefail
         export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
         TARGET='\(escapedTarget)'
+        REPO_SLUG='\(escapedRepo)'
+        REPO_URL="https://github.com/${REPO_SLUG}.git"
+        BRANCH='\(escapedBranch)'
+
         if [[ ! -d "$TARGET/.git" ]]; then
           mkdir -p "$(dirname "$TARGET")"
-          git clone --depth 1 https://github.com/qoder3/Strata.git "$TARGET"
+          git clone --depth 1 -b "$BRANCH" "$REPO_URL" "$TARGET"
+        else
+          echo "Updating existing Strata-Metal checkout at $TARGET -> $REPO_URL ($BRANCH)..."
+          git -C "$TARGET" remote set-url origin "$REPO_URL"
+          git -C "$TARGET" fetch --depth 1 origin "$BRANCH"
+          git -C "$TARGET" checkout -B "$BRANCH" "origin/$BRANCH"
         fi
         cd "$TARGET"
+
         EXTRA_ARGS=(--no-vision)
         if [[ -f '\(escapedGguf)' ]]; then
           EXTRA_ARGS+=(--existing-gguf '\(escapedGguf)')
         fi
-        ./presets/qwen4-gsq-iq3xxs-metal/setup.sh "${EXTRA_ARGS[@]}"
+
+        PREBUILT_OK=0
+        RELEASE_TAG="${STRATA_METAL_RELEASE:-}"
+        if [[ -z "$RELEASE_TAG" ]]; then
+          LATEST_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO_SLUG}/releases/latest" 2>/dev/null || true)"
+          if [[ "$LATEST_URL" == */releases/tag/* ]]; then
+            RELEASE_TAG="${LATEST_URL##*/}"
+          fi
+        fi
+
+        if [[ -n "$RELEASE_TAG" ]]; then
+          PKG_NAME="strata-metal-${RELEASE_TAG}-macos-arm64-metal4"
+          RELEASE_BASE="https://github.com/${REPO_SLUG}/releases/download/${RELEASE_TAG}"
+          TMP_DL="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DL"' EXIT
+          echo "Downloading latest prebuilt Metal 4 release (${RELEASE_TAG})..."
+          if curl -fsSL "${RELEASE_BASE}/${PKG_NAME}.tar.gz" -o "$TMP_DL/${PKG_NAME}.tar.gz"; then
+            if curl -fsSL "${RELEASE_BASE}/${PKG_NAME}.sha256" -o "$TMP_DL/${PKG_NAME}.sha256"; then
+              if (cd "$TMP_DL" && shasum -a 256 -c "${PKG_NAME}.sha256"); then
+                tar -xzf "$TMP_DL/${PKG_NAME}.tar.gz" -C "$TMP_DL"
+                if [[ -x "$TMP_DL/${PKG_NAME}/bin/strata" ]]; then
+                  rm -rf "$TARGET/bin"
+                  cp -R "$TMP_DL/${PKG_NAME}/bin" "$TARGET/bin"
+                  chmod +x "$TARGET/bin/strata"
+                  xattr -dr com.apple.quarantine "$TARGET/bin" 2>/dev/null || true
+                  PREBUILT_OK=1
+                  echo "Installed prebuilt Metal 4 binary (${RELEASE_TAG}) to $TARGET/bin/strata"
+                fi
+              fi
+            fi
+          fi
+        fi
+        if [[ "$PREBUILT_OK" -eq 0 ]]; then
+          echo "Prebuilt release unavailable; falling back to local source build..."
+        fi
+
+        if [[ "$PREBUILT_OK" -eq 1 ]]; then
+          BUILD_DIR="$TARGET/bin" ./presets/qwen4-gsq-iq3xxs-metal/setup.sh --skip-build --skip-vision-build "${EXTRA_ARGS[@]}"
+        else
+          ./presets/qwen4-gsq-iq3xxs-metal/setup.sh "${EXTRA_ARGS[@]}"
+        fi
         echo ""
-        echo "Strata-Metal is ready! You can close this window and start Strata T1 from QwenSpark."
+        echo "Strata-Metal (${RELEASE_TAG:-source}) is ready! You can close this window and start Strata T1 from QwenSpark."
         """
 
         do {

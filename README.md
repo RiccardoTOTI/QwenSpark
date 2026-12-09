@@ -10,8 +10,8 @@ Native, zero-dependency macOS menu bar control center and toolkit for running **
 
 | Engine | Requirement | Decode Speed (M4 Pro 24 GB) | Max Context | RAM (RSS) | Best For |
 |---|---|---:|---:|---:|---|
-| **`Strata-Metal T=1`** *(Default)* | macOS 26+ (Metal 4) | **~104.7 tok/s** (`DFlash 2`) | **512K** (`MFlashKV`) | **~12.2 GB** | Maximum speed, daily coding & long context |
-| **`Strata-Metal Looped T=3`** | macOS 26+ (Metal 4) | **~92.1 tok/s** (`DFlash 2`) | **512K** (`MFlashKV`) | **~7.4 GB** | Tight RAM headroom, `-22%` `<think>` tokens on large codebases |
+| **`Strata-Metal T=1`** *(Default)* | macOS 26+ (Metal 4) | **~135.3 tok/s** (`DFlash 2`, Zero-Cut) | **512K** (`MFlashKV`) | **~16.5 GB** *(or ~12.5 GB Balanced)* | Maximum speed, lossless `0`-cut decode, daily coding & long context |
+| **`Strata-Metal Looped T=3`** | macOS 26+ (Metal 4) | **~92+ tok/s** (`DFlash 2`) | **512K** (`MFlashKV`) | **~7.5 GB** | Tight RAM headroom, `-22%` `<think>` tokens on large codebases |
 | **`llama.cpp`** *(Fallback)* | macOS 13+ (Homebrew) | ~45–49 tok/s | 128K (`q4_0` KV) | ~14.0 GB | Zero-build setup via Homebrew, macOS 13–15 compatibility |
 
 ---
@@ -34,13 +34,13 @@ This installs `/Applications/QwenSpark.app`, `llama.cpp` (`llama-server`), and t
 
 ### Step 2: Set Up Your Chosen Engine
 
-#### Option A: `Strata-Metal` (Default — ~105 tok/s, 512K context, macOS 26+)
+#### Option A: `Strata-Metal` (Default — ~135 tok/s lossless, 512K context, macOS 26+)
 1. Open **QwenSpark** from `/Applications` (or Spotlight).
-2. Click **`○ Qwen4`** in the menu bar → **`Install / Setup Strata-Metal…`**.
-3. Follow the Terminal window: it clones [`qoder3/Strata`](https://github.com/qoder3/Strata), compiles the Metal 4 binary (`strata`), downloads `PLE-Q4`, `DFlash 2`, and `Looped v4` (automatically reusing any `IQ3_XXS` GGUF already in `~/.local/share/local-llm/models/qwen4-35b-a3b/`), and generates `config-t1.json` / `config-t3.json`.
+2. Click **`○ Qwen4`** in the menu bar → **`Tools & Setup → Install / Update Strata-Metal…`**.
+3. Follow the Terminal window: it installs or upgrades [`RiccardoTOTI/strata-metal`](https://github.com/RiccardoTOTI/strata-metal) (`main`, optimized Metal 4 fork of [`qoder3/Strata`](https://github.com/qoder3/Strata)), downloads the **latest prebuilt standalone `macos-arm64-metal4` binary** from [GitHub Releases](https://github.com/RiccardoTOTI/strata-metal/releases/latest) (falling back to local compilation if unavailable), downloads `PLE-Q4`, `DFlash 2`, and `Looped v4` (automatically reusing any `IQ3_XXS` GGUF already in `~/.local/share/local-llm/models/qwen4-35b-a3b/` and preserving existing `models/`), and generates `config-t1.json` / `config-t3.json`.
 4. Click **`Start Strata T1 (512K)`** in the menu bar!
 
-*(QwenSpark auto-detects Strata-Metal in `$STRATA_METAL_DIR`, `~/Desktop/strata-metal`, `~/.local/share/qwenspark/strata-metal`, or `~/strata-metal`.)*
+*(QwenSpark auto-detects Strata-Metal — both prebuilt `bin/strata` and source-built `build-q4-metal/strata` — in `$STRATA_METAL_DIR`, `~/Desktop/strata-metal`, `~/.local/share/qwenspark/strata-metal`, or `~/strata-metal`.)*
 
 #### Option B: `llama.cpp` (Fallback — ~47 tok/s, 128K context, macOS 13+)
 1. Click **`Download Qwen4 Weights…`** in the QwenSpark menu bar (or run in Terminal):
@@ -74,12 +74,13 @@ Located in [`macos_menubar/`](./macos_menubar):
 - [`build.sh`](./macos_menubar/build.sh) — compiles, bundles `download_qwen4.sh` + `AppIcon.icns`, and ad-hoc signs `QwenSpark.app`.
 
 ### Features
-- **Live Status & Menu Bar Telemetry:** `● Strata T1 · 12.2 GB · 104.7 tok/s` (or `● Qwen4 XXS` for `llama.cpp`), `◐ ...` while loading, `○ Qwen4` when stopped. Toggle `Show Avg tok/s in Menu Bar` anytime.
+- **Live Status & Menu Bar Telemetry:** `● Strata T1 · 16.5 GB · 135.3 tok/s` (or `● Qwen4 XXS` for `llama.cpp`), `◐ ...` while loading, `○ Qwen4` when stopped. Toggle `Show Avg tok/s in Menu Bar` anytime.
 - **Memory History Graph:** full-width aligned chart inside the menu (Model vs System memory) sampled via zero-overhead `proc_listchildpids` + `proc_pid_rusage` syscalls, with high-pressure alerts above 85%.
 - **Inference Engine Switcher:** switch between **`Strata-Metal T=1`** *(default)*, **`Strata-Metal Looped T=3`**, and **`llama.cpp`** — restarts a running server automatically on the same port.
+- **Strata-Metal Options (Metal 4 Boost):** built-in submenu for [`RiccardoTOTI/strata-metal`](https://github.com/RiccardoTOTI/strata-metal) to toggle **Metal 4 Boost** (`Zero-Cut`, `MFlashKV` hot-pool zero-cut, `simdgroup_matrix` HC & Dense GEMV, FP16 routed IQ MoE — 100% lossless, enabled by default) and switch `T=1` expert arena between **`Resident Zero-Cut (12.7 GB · ~135 tok/s)`** and **`Balanced (9.5 GB · ~12.5 GB RSS)`** without editing config files.
 - **Unified Live Metrics:** parses both **Strata-Metal JSON `/metrics`** and **`llama-server` Prometheus `/metrics`** for live prompt/generation throughput and KV context usage (preserving the last non-zero avg tok/s between turns).
 - **`llama.cpp` Presets:** switch `IQ3_XXS` / `IQ3_S`, `32K / 64K / 128K` context (`q4_0` KV), and optional **Speculative MTP (+0.5 GB VRAM)**.
-- **Port & Lifecycle:** configurable port (default `8080`, shared across engines), clean process-tree shutdown (`SIGTERM` to child `strata` Metal binary), crash auto-restart with backoff, **Open Server Log**, **Download Qwen4 Weights…**, **Install / Setup Strata-Metal…**, **Open Models Folder**, and **Start at Login**.
+- **Port & Lifecycle:** configurable port (default `8080`, shared across engines), clean process-tree shutdown (`SIGTERM` to child `strata` Metal binary), crash auto-restart with backoff, **Open Server Log**, **Download Qwen4 GGUF Weights…**, **Install / Update Strata-Metal…**, **Open Models Folder**, and **Start at Login**.
 
 ---
 
@@ -91,7 +92,7 @@ On a **24 GB Apple Silicon Mac**, macOS caps default Metal wired memory at ~75% 
 |---|---|---|
 | Shard 1 file size | **15.54 GB** | 16.61 GB |
 | Metal GPU footprint (`llama.cpp`, `-ngl 99`) | **14.03 GB** | 15.11 GB |
-| Strata-Metal RSS (`T=1` / `Looped T=3`) | **~12.2 GB / ~7.4 GB** | ~13.3 GB / ~8.5 GB |
+| Strata-Metal RSS (`T=1 Resident` / `T=1 Balanced` / `Looped T=3`) | **~16.5 GB / ~12.5 GB / ~7.5 GB** | ~17.5 GB / ~13.3 GB / ~8.5 GB |
 | Layer-2 N-gram PLE (SSD-streamed) | **0 GB VRAM** (NVMe SSD) | **0 GB VRAM** |
 | **5-Benchmark Task Avg (`xhigh`)** | **76.08 (100.2% of BF16 base)** | 74.67 (98.4% of BF16 base) |
 | Agentic coding (`TB 2.1` / `DeepSWE`) | **62.9 / 63.7** | 59.6 / 61.1 |
@@ -182,13 +183,22 @@ pi --no-extensions --no-mcp --no-skills --model qwenspark/qwen4-35b-a3b:high
 
 ## 4. Benchmarks & Empirical Findings (24 GB M4 Pro)
 
+### `Strata-Metal` Decode Benchmark (`RiccardoTOTI/strata-metal`, Greedy `--temp 0`)
+
+Measured on **MacBook Pro M4 Pro (24 GB unified RAM)** with `Qwen4-35B-A3B GSQ-RCO-IQ3_XXS` + `DFlash 2 --spec 8` (`512K` MFlashKV) across the 3-task `repro_metal.py` code & math suite (`LRUCache`, `merge_intervals`, modular arithmetic, verified with live Python `exec()`):
+
+| Configuration | Quality | Mean Decode (`tok/s`) | Speedup | Cuts | Footprint (`GB`) |
+|---|---|---:|---:|---:|---:|
+| Upstream `qoder3/Strata` (`T=1`, `9.5 GB` arena) | **3/3 PASS (`EXEC_OK`)** | `80.62` | `1.00×` | `8,730` *(240-tok)* | `~13.3` |
+| **`RiccardoTOTI/strata-metal` Lossless** (`12.7 GB` Resident, Metal 4 Boost) | **3/3 PASS (`EXEC_OK`)** | **`135.34`** | **`1.68×`** | **`0`** | `~16.5` |
+
 ### `pi` Harness Evaluation (`benchmarks/run_pi_eval.py`)
 
 ```bash
 PYTHONPATH=. python3 benchmarks/run_pi_eval.py --model qwenspark/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS --thinking high
 ```
 
-Measured on **MacBook Pro M4 Pro (24 GB unified RAM, macOS 27.2.1)** with **Qwen4-35B-A3B `IQ3_XXS`**:
+Previously measured on **MacBook Pro M4 Pro (24 GB unified RAM, macOS 27.2.1)** with **Qwen4-35B-A3B `IQ3_XXS`** (upstream `Strata-Metal` baseline vs. `llama.cpp`):
 
 | Task | **`Strata-Metal T=1`** (512K, ~104.7 tok/s, 12.2 GB RSS) | `llama.cpp` (128K, ~45–49 tok/s, ~14 GB) | `Strata-Metal Looped T=3` (512K, ~92.1 tok/s, 7.4 GB RSS) | Verified |
 |---|---|---|---|---|
@@ -199,8 +209,8 @@ Measured on **MacBook Pro M4 Pro (24 GB unified RAM, macOS 27.2.1)** with **Qwen
 | **Average / Score** | **avg 16.7s · 4/4 PASS** | **avg 19.0s · 4/4 PASS** | **avg 29.0s · 4/4 PASS** | **100%** |
 
 ### Key Takeaways
-- **`Strata-Metal T=1` + DFlash 2** is **>2× faster in pure decode (`104.7 tok/s`)**, **12% faster end-to-end on `pi` agentic coding (`16.7s` vs `19.0s`)**, uses **less RAM (`12.2 GB`)**, and unlocks **512K context** via `MFlashKV` on a 24 GB Mac.
-- **`Strata-Metal Looped T=3`** cuts RSS down to **~7.4 GB** and trims **22% thinking tokens** on long-context tasks when memory is tight.
+- **`Strata-Metal T=1` (`RiccardoTOTI/strata-metal` + Metal 4 Boost + DFlash 2)** reaches **`135.3 tok/s`** mean decode (`+67.9%` over upstream `qoder3/Strata`, nearly **3× faster than `llama.cpp`**), runs **100% lossless with `0` host cuts** at `12.7 GB` Resident arena (`~16.5 GB` RSS) — or switch to **`Balanced (9.5 GB)`** right from the menu bar to save `~4 GB` RAM — and unlocks **512K context** via `MFlashKV`.
+- **`Strata-Metal Looped T=3`** cuts RSS down to **~7.5 GB** and trims **22% thinking tokens** on long-context tasks when memory is tight.
 - **`llama.cpp` SSD-streamed PLE** remains a zero-build Homebrew fallback that works on macOS 13+.
 
 ---
