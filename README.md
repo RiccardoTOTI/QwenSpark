@@ -1,4 +1,32 @@
-# QwenSpark — Qwen4-35B-A3B on macOS Apple Silicon
+<p align="center">
+  <img src="./docs/qwenspark-icon.png" alt="QwenSpark App Icon" width="76" />
+</p>
+
+<h1 align="center">QwenSpark</h1>
+
+<p align="center">
+  <strong>Native macOS Apple Silicon control center for <code>Qwen4-35B-A3B</code></strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/RiccardoTOTI/QwenSpark/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/RiccardoTOTI/QwenSpark?label=release&color=007ec6" /></a>
+  <a href="https://github.com/RiccardoTOTI/QwenSpark/actions/workflows/release.yml"><img alt="Release Build" src="https://img.shields.io/github/actions/workflow/status/RiccardoTOTI/QwenSpark/release.yml?label=build" /></a>
+  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/github/license/RiccardoTOTI/QwenSpark?color=007ec6" /></a>
+  <a href="https://github.com/RiccardoTOTI/QwenSpark/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/RiccardoTOTI/QwenSpark/total?label=downloads&color=4c1" /></a>
+  <a href="#step-1-install-qwenspark-via-homebrew"><img alt="Homebrew Cask" src="https://img.shields.io/badge/Homebrew-cask-FBB040?logo=homebrew&logoColor=white" /></a>
+  <img alt="Apple Silicon arm64" src="https://img.shields.io/badge/Apple_Silicon-arm64-111111?logo=apple&logoColor=white" />
+  <img alt="macOS 13+ / Metal 4" src="https://img.shields.io/badge/macOS-13%2B_%C2%B7_Metal_4_(26%2B)-0071E3?logo=apple&logoColor=white" />
+  <img alt="Swift AppKit zero dependencies" src="https://img.shields.io/badge/Swift-AppKit_%C2%B7_0_deps-F05138?logo=swift&logoColor=white" />
+</p>
+
+<p align="center">
+  <a href="#2-why-qwen4-35b-a3b-iq3_xxs-excels-on-24-gb-apple-silicon"><img alt="Model Qwen4-35B-A3B GSQ-RCO" src="https://img.shields.io/badge/model-Qwen4--35B--A3B_GSQ--RCO-7C3AED" /></a>
+  <a href="#4-benchmarks--empirical-findings-24-gb-m4-pro"><img alt="Decode 135.3 tok/s Zero-Cut" src="https://img.shields.io/badge/decode-135.3_tok%2Fs_%C2%B7_Zero--Cut-10B981" /></a>
+  <a href="#supported-inference-engines"><img alt="Context 512K MFlashKV" src="https://img.shields.io/badge/context-512K_%C2%B7_MFlashKV-0EA5E9" /></a>
+  <a href="#1-menu-bar-controls-qwensparkapp"><img alt="Vision mmproj Elastic" src="https://img.shields.io/badge/vision-mmproj_%C2%B7_Elastic-EC4899" /></a>
+  <a href="https://github.com/RiccardoTOTI/strata-metal"><img alt="Engines Strata-Metal | llama.cpp" src="https://img.shields.io/badge/engines-Strata--Metal_%7C_llama.cpp-14B8A6" /></a>
+  <img alt="RAM 24 GB Unified" src="https://img.shields.io/badge/RAM-24_GB_Unified-6366F1" />
+</p>
 
 <p align="center">
   <img src="./docs/qwenspark-menu.webp" alt="QwenSpark macOS menu bar UI with live memory graph" width="360" />
@@ -243,6 +271,7 @@ Measured on **MacBook Pro M4 Pro (24 GB unified RAM, macOS 27.2.1)** with **Qwen
 ```text
 QwenSpark/
 ├── README.md
+├── LICENSE                       # MIT License
 ├── VERSION                       # Semantic Version source of truth (X.Y.Z)
 ├── install.sh                    # Automated macOS installer (brew, llama-server, pi, app, config)
 ├── pyproject.toml
@@ -251,6 +280,7 @@ QwenSpark/
 ├── Casks/
 │   └── qwenspark.rb              # Homebrew Cask (auto-updated on release)
 ├── docs/
+│   ├── qwenspark-icon.png        # App icon for README header
 │   └── qwenspark-menu.webp       # Menu bar UI screenshot
 ├── scripts/
 │   └── download_qwen4.sh         # Downloads Qwen4-35B-A3B GGUF + n-gram PLE shard
