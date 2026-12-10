@@ -420,6 +420,36 @@ enum StrataArenaProfile: String, CaseIterable {
     }
 }
 
+enum StrataVisionMode: String, CaseIterable {
+    case off = "off"
+    case gpu = "gpu"
+    case cpu = "cpu"
+
+    var label: String {
+        switch self {
+        case .off: return "Off (Text only)"
+        case .gpu: return "Metal GPU \u{B7} Elastic (~0.45s/img \u{B7} 0 GB idle)"
+        case .cpu: return "CPU \u{B7} Elastic (0 Metal VRAM \u{B7} 0 GB idle)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .off: return "Off"
+        case .gpu: return "Vision GPU"
+        case .cpu: return "Vision CPU"
+        }
+    }
+
+    var isEnabled: Bool {
+        return self != .off
+    }
+
+    var usesGpu: Bool {
+        return self == .gpu
+    }
+}
+
 /// Parsed server /metrics values (Prometheus for llama-server, JSON for Strata-Metal).
 private struct ServerMetrics {
     var promptTokensPerSecond: Double?
@@ -442,6 +472,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private let defaultsMtpKey = "QwenSpark.enableMtp"
     private let defaultsStrataBoostKey = "QwenSpark.enableMetal4Boost"
     private let defaultsStrataArenaKey = "QwenSpark.selectedStrataArena"
+    private let defaultsStrataVisionKey = "QwenSpark.selectedStrataVision"
     private let defaultsTokInBarKey = "QwenSpark.showAvgTokensInMenuBar"
     private let defaultsPortKey = "QwenSpark.port"
 
@@ -477,6 +508,8 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var strataOptionsItem: NSMenuItem!
     private var metal4BoostMenuItem: NSMenuItem!
     private var strataArenaItems: [StrataArenaProfile: NSMenuItem] = [:]
+    private var strataVisionItems: [StrataVisionMode: NSMenuItem] = [:]
+    private var strataVisionSetupItem: NSMenuItem!
     private var llamaOptionsItem: NSMenuItem!
     private var modelItems: [ModelProfile: NSMenuItem] = [:]
     private var presetItems: [ContextPreset: NSMenuItem] = [:]
@@ -491,6 +524,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var enableMtp: Bool = false
     private var enableMetal4Boost: Bool = true
     private var selectedStrataArena: StrataArenaProfile = .resident
+    private var selectedStrataVision: StrataVisionMode = .off
     private var state: ServerState = .stopped
     private var healthCheckInFlight = false
     private var lastErrorMessage: String?
@@ -513,6 +547,8 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         return raw.isEmpty ? "main" : raw
     }
 
+    private let strataMmprojURL = "https://huggingface.co/alesha-pro/Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF/resolve/main/mmproj-F16.gguf"
+
     private func resolveStrataBinary(in dir: String) -> String? {
         let fm = FileManager.default
         let candidates = [
@@ -526,6 +562,89 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             let db = (try? fm.attributesOfItem(atPath: b)[.modificationDate] as? Date) ?? .distantPast
             return da < db
         }
+    }
+
+    private func resolveStrataVisionBinary(in dir: String) -> String? {
+        let fm = FileManager.default
+        let candidates = [
+            (dir as NSString).appendingPathComponent("bin/strata-vision"),
+            (dir as NSString).appendingPathComponent("build-vision/bin/strata-vision"),
+        ].filter { fm.isExecutableFile(atPath: $0) }
+        guard !candidates.isEmpty else { return nil }
+        if candidates.count == 1 { return candidates[0] }
+        return candidates.max { a, b in
+            let da = (try? fm.attributesOfItem(atPath: a)[.modificationDate] as? Date) ?? .distantPast
+            let db = (try? fm.attributesOfItem(atPath: b)[.modificationDate] as? Date) ?? .distantPast
+            return da < db
+        }
+    }
+
+    private func isNonEmptyFile(_ path: String) -> Bool {
+        let fm = FileManager.default
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        guard fm.fileExists(atPath: resolved),
+              let attrs = try? fm.attributesOfItem(atPath: resolved),
+              let size = attrs[.size] as? NSNumber else {
+            return false
+        }
+        return size.uint64Value > 0
+    }
+
+    private func findMmprojGguf(in directory: String) -> String? {
+        let fm = FileManager.default
+        let canonical = (directory as NSString).appendingPathComponent("mmproj-F16.gguf")
+        if isNonEmptyFile(canonical) {
+            return canonical
+        }
+        guard let entries = try? fm.contentsOfDirectory(atPath: directory) else { return nil }
+        let matches = entries
+            .filter { name in
+                let lower = name.lowercased()
+                return lower.hasPrefix("mmproj") && lower.hasSuffix(".gguf")
+            }
+            .sorted()
+        for name in matches {
+            let full = (directory as NSString).appendingPathComponent(name)
+            if isNonEmptyFile(full) {
+                return full
+            }
+        }
+        return nil
+    }
+
+    private func resolveStrataMmprojPath(in strataDir: String, baseConfig: [String: Any]? = nil) -> String? {
+        if let custom = ProcessInfo.processInfo.environment["STRATA_MMPROJ_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            let expanded = (custom as NSString).expandingTildeInPath
+            if isNonEmptyFile(expanded) {
+                return expanded
+            }
+        }
+        let strataModelDir = (strataDir as NSString).appendingPathComponent("models/qwen4-gsq-iq3xxs")
+        if let found = findMmprojGguf(in: strataModelDir) {
+            return found
+        }
+        if let found = findMmprojGguf(in: qwen4ModelsDir) {
+            return found
+        }
+        if let visionCfg = baseConfig?["vision"] as? [String: Any],
+           let existing = visionCfg["mmproj"] as? String,
+           !existing.isEmpty,
+           isNonEmptyFile(existing) {
+            return existing
+        }
+        return nil
+    }
+
+    private func strataVisionMissingAssets(in strataDir: String) -> [String] {
+        var missing: [String] = []
+        if resolveStrataVisionBinary(in: strataDir) == nil {
+            missing.append("strata-vision binary")
+        }
+        if resolveStrataMmprojPath(in: strataDir) == nil {
+            missing.append("mmproj-F16.gguf")
+        }
+        return missing
     }
 
     private func resolveStrataDir() -> String? {
@@ -569,12 +688,12 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     }
 
     /// Generates a temporary runtime Strata config overlaying Metal 4 Boost flags,
-    /// selected T=1 expert arena size, and the resolved `strata` binary path without
-    /// mutating the user's on-disk `config-<mode>.json`.
-    private func prepareStrataRuntimeConfig(baseConfigPath: String, strataDir: String, mode: String) -> String {
+    /// selected T=1 expert arena size, optional mmproj Vision sidecar, and the resolved
+    /// `strata` binary path without mutating the user's on-disk `config-<mode>.json`.
+    private func prepareStrataRuntimeConfig(baseConfigPath: String, strataDir: String, mode: String) -> Result<String, NSError> {
         guard let raw = try? Data(contentsOf: URL(fileURLWithPath: baseConfigPath)),
               var cfg = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] else {
-            return baseConfigPath
+            return .success(baseConfigPath)
         }
         if let bin = resolveStrataBinary(in: strataDir) {
             cfg["exe"] = bin
@@ -599,16 +718,68 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         }
         cfg["env"] = cfgEnv
 
+        var cfgArgs = (cfg["args"] as? [String]) ?? []
+        if selectedStrataVision.isEnabled {
+            guard let visionBin = resolveStrataVisionBinary(in: strataDir) else {
+                let msg = "Missing strata-vision binary. Open Strata-Metal Options \u{2192} Install / Download Vision (mmproj)\u{2026}"
+                return .failure(NSError(domain: "QwenSpark", code: 10, userInfo: [NSLocalizedDescriptionKey: msg]))
+            }
+            guard let mmprojPath = resolveStrataMmprojPath(in: strataDir, baseConfig: cfg) else {
+                let msg = "Missing mmproj-F16.gguf. Open Strata-Metal Options \u{2192} Install / Download Vision (mmproj)\u{2026}"
+                return .failure(NSError(domain: "QwenSpark", code: 11, userInfo: [NSLocalizedDescriptionKey: msg]))
+            }
+            if !cfgArgs.contains("--vision") {
+                cfgArgs.append("--vision")
+            }
+            var trunkPath = (strataDir as NSString).appendingPathComponent("models/qwen4-gsq-iq3xxs/trunk40.gguf")
+            if let nativeIdx = cfgArgs.firstIndex(of: "--native"), nativeIdx + 1 < cfgArgs.count {
+                trunkPath = cfgArgs[nativeIdx + 1]
+            }
+            let existingVision = cfg["vision"] as? [String: Any]
+            var visionCfg: [String: Any] = [
+                "exe": visionBin,
+                "mmproj": mmprojPath,
+                "model": trunkPath,
+                "gpu": selectedStrataVision.usesGpu,
+                "threads": (existingVision?["threads"] as? Int) ?? 8,
+                "max_tokens": (existingVision?["max_tokens"] as? Int) ?? 512,
+                "elastic": true,
+                "elastic_idle_s": (existingVision?["elastic_idle_s"] as? Int) ?? 120,
+            ]
+            if selectedStrataVision.usesGpu {
+                visionCfg["cpu_exe"] = visionBin
+            }
+            cfg["vision"] = visionCfg
+        } else {
+            cfg.removeValue(forKey: "vision")
+            var strippedArgs: [String] = []
+            var idx = 0
+            while idx < cfgArgs.count {
+                if cfgArgs[idx] == "--vision" {
+                    if idx + 1 < cfgArgs.count && !cfgArgs[idx + 1].hasPrefix("--") {
+                        idx += 2
+                    } else {
+                        idx += 1
+                    }
+                    continue
+                }
+                strippedArgs.append(cfgArgs[idx])
+                idx += 1
+            }
+            cfgArgs = strippedArgs
+        }
+        cfg["args"] = cfgArgs
+
         let outPath = "/tmp/qwenspark-strata-config-\(mode).json"
         if let encoded = try? JSONSerialization.data(withJSONObject: cfg, options: [.prettyPrinted, .sortedKeys]) {
             do {
                 try encoded.write(to: URL(fileURLWithPath: outPath), options: .atomic)
-                return outPath
+                return .success(outPath)
             } catch {
-                return baseConfigPath
+                return .success(baseConfigPath)
             }
         }
-        return baseConfigPath
+        return .success(baseConfigPath)
     }
 
     private func resolveLlamaServerPath() -> String? {
@@ -679,6 +850,12 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             let ramGiB = Double(totalPhysicalMemory) / (1024.0 * 1024.0 * 1024.0)
             selectedStrataArena = (ramGiB >= 22.0) ? .resident : .balanced
         }
+        if let rawVision = defaults.string(forKey: defaultsStrataVisionKey),
+           let parsedVision = StrataVisionMode(rawValue: rawVision) {
+            selectedStrataVision = parsedVision
+        } else {
+            selectedStrataVision = .off
+        }
         if defaults.object(forKey: defaultsTokInBarKey) != nil {
             showAvgTokensInMenuBar = defaults.bool(forKey: defaultsTokInBarKey)
         }
@@ -696,6 +873,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         defaults.set(enableMtp, forKey: defaultsMtpKey)
         defaults.set(enableMetal4Boost, forKey: defaultsStrataBoostKey)
         defaults.set(selectedStrataArena.rawValue, forKey: defaultsStrataArenaKey)
+        defaults.set(selectedStrataVision.rawValue, forKey: defaultsStrataVisionKey)
         defaults.set(showAvgTokensInMenuBar, forKey: defaultsTokInBarKey)
         defaults.set(port, forKey: defaultsPortKey)
     }
@@ -777,6 +955,31 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             strataSubmenu.addItem(item)
             strataArenaItems[arena] = item
         }
+
+        strataSubmenu.addItem(.separator())
+        let visionHeader = NSMenuItem(title: "Vision (mmproj \u{B7} Elastic)", action: nil, keyEquivalent: "")
+        visionHeader.isEnabled = false
+        strataSubmenu.addItem(visionHeader)
+        for mode in StrataVisionMode.allCases {
+            let item = NSMenuItem(
+                title: mode.label,
+                action: #selector(selectStrataVisionItem(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = mode.rawValue
+            strataSubmenu.addItem(item)
+            strataVisionItems[mode] = item
+        }
+        strataSubmenu.addItem(.separator())
+        strataVisionSetupItem = NSMenuItem(
+            title: "Install / Download Vision (mmproj)\u{2026}",
+            action: #selector(installStrataVision),
+            keyEquivalent: ""
+        )
+        strataVisionSetupItem.target = self
+        strataVisionSetupItem.image = sfIcon("eye")
+        strataSubmenu.addItem(strataVisionSetupItem)
 
         strataOptionsItem = NSMenuItem(title: "Strata-Metal Options", action: nil, keyEquivalent: "")
         strataOptionsItem.image = sfIcon("slider.horizontal.3")
@@ -958,7 +1161,8 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
 
     private func activeRunLabel() -> String {
         if selectedEngine.isStrata {
-            return "\(selectedEngine.shortLabel) (512K)"
+            let visionSuffix = selectedStrataVision.isEnabled ? " \u{B7} Vision" : ""
+            return "\(selectedEngine.shortLabel) (512K\(visionSuffix))"
         }
         return "\(selectedModel.shortLabel) (\(selectedPreset.shortLabel))"
     }
@@ -994,7 +1198,16 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                 let depthNote = (selectedEngine == .strataT3) ? "Looped T=3" : "Stock T=1"
                 let boostNote = enableMetal4Boost ? " \u{B7} Metal 4 Boost" : ""
                 let arenaNote = (selectedEngine == .strataT1) ? " \u{B7} \(selectedStrataArena.shortLabel)" : ""
-                detailMenuItem.title = "Strata-Metal \u{B7} \(depthNote)\(boostNote)\(arenaNote) \u{B7} 512K"
+                let visionNote: String
+                if selectedStrataVision.isEnabled {
+                    let missing = strataVisionMissingAssets(in: dir)
+                    visionNote = missing.isEmpty
+                        ? " \u{B7} \(selectedStrataVision.shortLabel)"
+                        : " \u{B7} Vision (missing files)"
+                } else {
+                    visionNote = ""
+                }
+                detailMenuItem.title = "Strata-Metal \u{B7} \(depthNote)\(boostNote)\(arenaNote)\(visionNote) \u{B7} 512K"
             } else {
                 detailMenuItem.title = "Strata-Metal not installed (Tools & Setup \u{2192} Install Strata-Metal\u{2026})"
             }
@@ -1014,6 +1227,16 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         for (arena, item) in strataArenaItems {
             item.state = (selectedStrataArena == arena) ? .on : .off
             item.isEnabled = isT1
+        }
+        for (mode, item) in strataVisionItems {
+            item.state = (selectedStrataVision == mode) ? .on : .off
+        }
+        if let dir = resolveStrataDir(), strataVisionMissingAssets(in: dir).isEmpty {
+            strataVisionSetupItem.title = "Vision Ready (Reinstall / Update mmproj\u{2026})"
+            strataVisionSetupItem.image = sfIcon("eye.fill")
+        } else {
+            strataVisionSetupItem.title = "Install / Download Vision (mmproj-F16.gguf)\u{2026}"
+            strataVisionSetupItem.image = sfIcon("arrow.down.circle")
         }
         llamaOptionsItem.isHidden = !isLlama
         for (profile, item) in modelItems {
@@ -1472,6 +1695,33 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         restartIfManaged()
     }
 
+    @objc private func selectStrataVisionItem(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = StrataVisionMode(rawValue: raw),
+              selectedStrataVision != mode else { return }
+        selectedStrataVision = mode
+        lastErrorMessage = nil
+        savePreferences()
+
+        if mode.isEnabled, let strataDir = resolveStrataDir() {
+            let missing = strataVisionMissingAssets(in: strataDir)
+            if !missing.isEmpty {
+                updateUI()
+                NSApp.activate(ignoringOtherApps: true)
+                let alert = NSAlert()
+                alert.messageText = "Strata Vision Assets Required"
+                alert.informativeText = "To enable Vision (\(mode.shortLabel)), QwenSpark needs:\n\u{2022} \(missing.joined(separator: "\n\u{2022} "))\n\nDownload mmproj-F16.gguf (~858 MB) and install strata-vision in Terminal now?"
+                alert.addButton(withTitle: "Install Vision in Terminal")
+                alert.addButton(withTitle: "Later")
+                if alert.runModal() == .alertFirstButtonReturn {
+                    launchStrataVisionInstallScript(strataDir: strataDir)
+                }
+                return
+            }
+        }
+        restartIfManaged()
+    }
+
     @objc private func changePort() {
         let alert = NSAlert()
         alert.messageText = "Change llama-server port"
@@ -1595,7 +1845,17 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                 updateUI()
                 return
             }
-            let runtimeCfgPath = prepareStrataRuntimeConfig(baseConfigPath: cfgPath, strataDir: strataDir, mode: strataMode)
+            let runtimeCfgPath: String
+            switch prepareStrataRuntimeConfig(baseConfigPath: cfgPath, strataDir: strataDir, mode: strataMode) {
+            case .success(let path):
+                runtimeCfgPath = path
+            case .failure(let err):
+                lastErrorMessage = err.localizedDescription
+                writeLogMessage("[\(Date())] \(err.localizedDescription)")
+                state = .stopped
+                updateUI()
+                return
+            }
             executablePath = (strataDir as NSString).appendingPathComponent(".venv/bin/python")
             args = [
                 "-m", "serve.server",
@@ -1805,16 +2065,28 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         let alert = NSAlert()
         alert.messageText = "Install / Update Strata-Metal"
         alert.informativeText = "Installs or updates \(repoSlug) (\(branch), latest release — Metal 4 fork with Zero-Cut, simdgroup_matrix HC/Dense, FP16 IQ MoE, and MFlashKV hot-pool zero-cut) into:\n\(targetDir)\n\nDownloads the latest prebuilt macOS arm64 Metal 4 binary from GitHub Releases (falls back to source build if unavailable), downloads PLE-Q4 + DFlash 2 + Looped v4, and preserves any existing models/ or Qwen4 IQ3_XXS GGUF."
+        let visionCheckbox = NSButton(
+            checkboxWithTitle: "Include Vision mmproj-F16.gguf (~858 MB, elastic sidecar)",
+            target: nil,
+            action: nil
+        )
+        visionCheckbox.state = selectedStrataVision.isEnabled ? .on : .off
+        visionCheckbox.frame = NSRect(x: 0, y: 0, width: 380, height: 22)
+        alert.accessoryView = visionCheckbox
         alert.addButton(withTitle: "Run Setup in Terminal")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
+        let includeVision = (visionCheckbox.state == .on)
         let existingGguf = (qwen4ModelsDir as NSString).appendingPathComponent(ModelProfile.qwen4IQ3XXS.ggufFilename)
+        let existingMmproj = findMmprojGguf(in: qwen4ModelsDir) ?? ""
         let escapedTarget = targetDir.replacingOccurrences(of: "'", with: "'\\''")
         let escapedGguf = existingGguf.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedMmproj = existingMmproj.replacingOccurrences(of: "'", with: "'\\''")
         let escapedRepo = repoSlug.replacingOccurrences(of: "'", with: "'\\''")
         let escapedBranch = branch.replacingOccurrences(of: "'", with: "'\\''")
         let commandPath = "/tmp/qwenspark-install-strata.command"
+        let includeVisionFlag = includeVision ? "1" : "0"
         let scriptContent = """
         #!/usr/bin/env bash
         set -euo pipefail
@@ -1823,6 +2095,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         REPO_SLUG='\(escapedRepo)'
         REPO_URL="https://github.com/${REPO_SLUG}.git"
         BRANCH='\(escapedBranch)'
+        INCLUDE_VISION='\(includeVisionFlag)'
 
         if [[ ! -d "$TARGET/.git" ]]; then
           mkdir -p "$(dirname "$TARGET")"
@@ -1837,7 +2110,12 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         fi
         cd "$TARGET"
 
-        EXTRA_ARGS=(--no-vision)
+        EXTRA_ARGS=()
+        if [[ "$INCLUDE_VISION" -eq 0 ]]; then
+          EXTRA_ARGS+=(--no-vision)
+        elif [[ -n '\(escapedMmproj)' && -f '\(escapedMmproj)' ]]; then
+          EXTRA_ARGS+=(--existing-mmproj '\(escapedMmproj)')
+        fi
         if [[ -f '\(escapedGguf)' ]]; then
           EXTRA_ARGS+=(--existing-gguf '\(escapedGguf)')
         fi
@@ -1865,6 +2143,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                   rm -rf "$TARGET/bin"
                   cp -R "$TMP_DL/${PKG_NAME}/bin" "$TARGET/bin"
                   chmod +x "$TARGET/bin/strata"
+                  [[ -f "$TARGET/bin/strata-vision" ]] && chmod +x "$TARGET/bin/strata-vision"
                   xattr -dr com.apple.quarantine "$TARGET/bin" 2>/dev/null || true
                   PREBUILT_OK=1
                   echo "Installed prebuilt Metal 4 binary (${RELEASE_TAG}) to $TARGET/bin/strata"
@@ -1878,7 +2157,13 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         fi
 
         if [[ "$PREBUILT_OK" -eq 1 ]]; then
-          BUILD_DIR="$TARGET/bin" ./presets/qwen4-gsq-iq3xxs-metal/setup.sh --skip-build --skip-vision-build "${EXTRA_ARGS[@]}"
+          if [[ "$INCLUDE_VISION" -eq 1 && -x "$TARGET/bin/strata-vision" ]]; then
+            BUILD_DIR="$TARGET/bin" VISION_BIN="$TARGET/bin/strata-vision" ./presets/qwen4-gsq-iq3xxs-metal/setup.sh --skip-build --skip-vision-build "${EXTRA_ARGS[@]}"
+          elif [[ "$INCLUDE_VISION" -eq 1 ]]; then
+            BUILD_DIR="$TARGET/bin" ./presets/qwen4-gsq-iq3xxs-metal/setup.sh --skip-build "${EXTRA_ARGS[@]}"
+          else
+            BUILD_DIR="$TARGET/bin" ./presets/qwen4-gsq-iq3xxs-metal/setup.sh --skip-build --skip-vision-build "${EXTRA_ARGS[@]}"
+          fi
         else
           ./presets/qwen4-gsq-iq3xxs-metal/setup.sh "${EXTRA_ARGS[@]}"
         fi
@@ -1892,6 +2177,140 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             NSWorkspace.shared.open(URL(fileURLWithPath: commandPath))
         } catch {
             lastErrorMessage = "Failed to launch Strata setup: \(error.localizedDescription)"
+            updateUI()
+        }
+    }
+
+    @objc private func installStrataVision() {
+        guard let strataDir = resolveStrataDir() else {
+            NSApp.activate(ignoringOtherApps: true)
+            let errAlert = NSAlert()
+            errAlert.messageText = "Strata-Metal not installed"
+            errAlert.informativeText = "Install Strata-Metal first via Tools & Setup \u{2192} Install / Update Strata-Metal\u{2026}, then enable Vision (mmproj)."
+            errAlert.runModal()
+            return
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Install / Download Strata Vision (mmproj)"
+        alert.informativeText = "Installs the strata-vision encoder (prebuilt from GitHub Releases or compiled locally with Metal support) and downloads mmproj-F16.gguf (~858 MB) into:\n\(strataDir)/models/qwen4-gsq-iq3xxs/\n\nVision runs elastically (0 GB idle RAM, auto-unloads after 120s idle)."
+        alert.addButton(withTitle: "Run Setup in Terminal")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        launchStrataVisionInstallScript(strataDir: strataDir)
+    }
+
+    private func launchStrataVisionInstallScript(strataDir: String) {
+        let repoSlug = strataRepoSlug
+        let existingMmproj = findMmprojGguf(in: qwen4ModelsDir) ?? ""
+        let escapedTarget = strataDir.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedRepo = repoSlug.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedMmprojURL = strataMmprojURL.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedExistingMmproj = existingMmproj.replacingOccurrences(of: "'", with: "'\\''")
+        let commandPath = "/tmp/qwenspark-install-strata-vision.command"
+        let scriptContent = """
+        #!/usr/bin/env bash
+        set -euo pipefail
+        export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+        TARGET='\(escapedTarget)'
+        REPO_SLUG='\(escapedRepo)'
+        MMPROJ_URL='\(escapedMmprojURL)'
+        EXISTING_MMPROJ='\(escapedExistingMmproj)'
+        DATA_DIR="$TARGET/models/qwen4-gsq-iq3xxs"
+        MMPROJ_FILE="$DATA_DIR/mmproj-F16.gguf"
+
+        echo "=== QwenSpark: Setting up Strata-Metal Vision (mmproj) ==="
+        mkdir -p "$DATA_DIR" "$TARGET/bin"
+
+        # 1. Ensure strata-vision binary exists (prefer prebuilt release, fallback to local Metal build)
+        VISION_BIN=""
+        if [[ -x "$TARGET/bin/strata-vision" ]]; then
+          VISION_BIN="$TARGET/bin/strata-vision"
+          echo "Found existing vision binary: $VISION_BIN"
+        elif [[ -x "$TARGET/build-vision/bin/strata-vision" ]]; then
+          VISION_BIN="$TARGET/build-vision/bin/strata-vision"
+          echo "Found existing vision binary: $VISION_BIN"
+        fi
+
+        if [[ -z "$VISION_BIN" ]]; then
+          RELEASE_TAG="${STRATA_METAL_RELEASE:-}"
+          if [[ -z "$RELEASE_TAG" ]]; then
+            LATEST_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO_SLUG}/releases/latest" 2>/dev/null || true)"
+            if [[ "$LATEST_URL" == */releases/tag/* ]]; then
+              RELEASE_TAG="${LATEST_URL##*/}"
+            fi
+          fi
+          if [[ -n "$RELEASE_TAG" ]]; then
+            PKG_NAME="strata-metal-${RELEASE_TAG}-macos-arm64-metal4"
+            RELEASE_BASE="https://github.com/${REPO_SLUG}/releases/download/${RELEASE_TAG}"
+            TMP_DL="$(mktemp -d)"
+            trap 'rm -rf "$TMP_DL"' EXIT
+            echo "Checking prebuilt Metal 4 release (${RELEASE_TAG}) for strata-vision..."
+            if curl -fsSL "${RELEASE_BASE}/${PKG_NAME}.tar.gz" -o "$TMP_DL/${PKG_NAME}.tar.gz" && \
+               curl -fsSL "${RELEASE_BASE}/${PKG_NAME}.sha256" -o "$TMP_DL/${PKG_NAME}.sha256" && \
+               (cd "$TMP_DL" && shasum -a 256 -c "${PKG_NAME}.sha256"); then
+              tar -xzf "$TMP_DL/${PKG_NAME}.tar.gz" -C "$TMP_DL"
+              if [[ -x "$TMP_DL/${PKG_NAME}/bin/strata-vision" ]]; then
+                cp -p "$TMP_DL/${PKG_NAME}/bin/strata-vision" "$TARGET/bin/strata-vision"
+                chmod +x "$TARGET/bin/strata-vision"
+                xattr -dr com.apple.quarantine "$TARGET/bin/strata-vision" 2>/dev/null || true
+                VISION_BIN="$TARGET/bin/strata-vision"
+                echo "Installed prebuilt strata-vision (${RELEASE_TAG}) to $VISION_BIN"
+              fi
+            fi
+          fi
+        fi
+
+        if [[ -z "$VISION_BIN" ]]; then
+          echo "Building strata-vision locally with Metal support..."
+          CMAKE_BIN="$(command -v cmake || true)"
+          if [[ -z "$CMAKE_BIN" && -x "$TARGET/.venv/bin/cmake" ]]; then
+            CMAKE_BIN="$TARGET/.venv/bin/cmake"
+          fi
+          if [[ -z "$CMAKE_BIN" ]]; then
+            echo "ERROR: cmake not found. Install via 'brew install cmake' or run Install / Update Strata-Metal first." >&2
+            exit 1
+          fi
+          "$CMAKE_BIN" -S "$TARGET/terminal/tools/vision" -B "$TARGET/build-vision" -DCMAKE_BUILD_TYPE=Release
+          "$CMAKE_BIN" --build "$TARGET/build-vision" -j"$(sysctl -n hw.ncpu)"
+          VISION_BIN="$TARGET/build-vision/bin/strata-vision"
+          chmod +x "$VISION_BIN"
+          echo "Built strata-vision at $VISION_BIN"
+        fi
+
+        # 2. Ensure mmproj-F16.gguf exists
+        if [[ -f "$MMPROJ_FILE" && -s "$MMPROJ_FILE" ]]; then
+          echo "Found existing mmproj: $MMPROJ_FILE"
+        elif [[ -n "$EXISTING_MMPROJ" && -f "$EXISTING_MMPROJ" && -s "$EXISTING_MMPROJ" ]]; then
+          echo "Linking existing local mmproj: $EXISTING_MMPROJ -> $MMPROJ_FILE"
+          ln -sf "$EXISTING_MMPROJ" "$MMPROJ_FILE"
+        else
+          echo "Downloading mmproj-F16.gguf (~858 MB) -> $MMPROJ_FILE"
+          curl -fL -C - --retry 5 --retry-delay 3 -o "$MMPROJ_FILE.part" "$MMPROJ_URL"
+          SIZE="$(stat -f%z "$MMPROJ_FILE.part" 2>/dev/null || echo 0)"
+          MAGIC="$(head -c 4 "$MMPROJ_FILE.part" 2>/dev/null || true)"
+          if (( SIZE < 100000000 )) || [[ "$MAGIC" != "GGUF" ]]; then
+            echo "ERROR: downloaded mmproj looks invalid (size=$SIZE, magic=$MAGIC). Re-run setup." >&2
+            exit 1
+          fi
+          mv "$MMPROJ_FILE.part" "$MMPROJ_FILE"
+        fi
+
+        echo ""
+        echo "Strata-Metal Vision is ready!"
+        echo "  Encoder: $VISION_BIN"
+        echo "  mmproj:  $MMPROJ_FILE"
+        echo "You can close this window and start/restart Strata-Metal from QwenSpark."
+        """
+
+        do {
+            try scriptContent.write(toFile: commandPath, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: commandPath)
+            NSWorkspace.shared.open(URL(fileURLWithPath: commandPath))
+        } catch {
+            lastErrorMessage = "Failed to launch Vision setup: \(error.localizedDescription)"
             updateUI()
         }
     }

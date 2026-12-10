@@ -77,7 +77,7 @@ Located in [`macos_menubar/`](./macos_menubar):
 - **Live Status & Menu Bar Telemetry:** `● Strata T1 · 16.5 GB · 135.3 tok/s` (or `● Qwen4 XXS` for `llama.cpp`), `◐ ...` while loading, `○ Qwen4` when stopped. Toggle `Show Avg tok/s in Menu Bar` anytime.
 - **Memory History Graph:** full-width aligned chart inside the menu (Model vs System memory) sampled via zero-overhead `proc_listchildpids` + `proc_pid_rusage` syscalls, with high-pressure alerts above 85%.
 - **Inference Engine Switcher:** switch between **`Strata-Metal T=1`** *(default)*, **`Strata-Metal Looped T=3`**, and **`llama.cpp`** — restarts a running server automatically on the same port.
-- **Strata-Metal Options (Metal 4 Boost):** built-in submenu for [`RiccardoTOTI/strata-metal`](https://github.com/RiccardoTOTI/strata-metal) to toggle **Metal 4 Boost** (`Zero-Cut`, `MFlashKV` hot-pool zero-cut, `simdgroup_matrix` HC & Dense GEMV, FP16 routed IQ MoE — 100% lossless, enabled by default) and switch `T=1` expert arena between **`Resident Zero-Cut (12.7 GB · ~135 tok/s)`** and **`Balanced (9.5 GB · ~12.5 GB RSS)`** without editing config files.
+- **Strata-Metal Options (Metal 4 Boost & Vision `mmproj`):** built-in submenu for [`RiccardoTOTI/strata-metal`](https://github.com/RiccardoTOTI/strata-metal) to toggle **Metal 4 Boost** (`Zero-Cut`, `MFlashKV` hot-pool zero-cut, `simdgroup_matrix` HC & Dense GEMV, FP16 routed IQ MoE — 100% lossless, enabled by default), switch `T=1` expert arena between **`Resident Zero-Cut (12.7 GB · ~135 tok/s)`** and **`Balanced (9.5 GB · ~12.5 GB RSS)`**, and enable **Elastic Vision (`mmproj-F16.gguf`)** on **`Metal GPU`** (`~0.45s/img`, automatic CPU fallback) or **`CPU`** (`0 Metal VRAM`) — both load on demand and auto-unload after 120s idle (`0 GB` idle RAM), with a built-in one-click **`Install / Download Vision (mmproj)`** installer.
 - **Unified Live Metrics:** parses both **Strata-Metal JSON `/metrics`** and **`llama-server` Prometheus `/metrics`** for live prompt/generation throughput and KV context usage (preserving the last non-zero avg tok/s between turns).
 - **`llama.cpp` Presets:** switch `IQ3_XXS` / `IQ3_S`, `32K / 64K / 128K` context (`q4_0` KV), and optional **Speculative MTP (+0.5 GB VRAM)**.
 - **Port & Lifecycle:** configurable port (default `8080`, shared across engines), clean process-tree shutdown (`SIGTERM` to child `strata` Metal binary), crash auto-restart with backoff, **Open Server Log**, **Download Qwen4 GGUF Weights…**, **Install / Update Strata-Metal…**, **Open Models Folder**, and **Start at Login**.
@@ -161,7 +161,7 @@ Both engines serve an OpenAI-compatible API on `http://127.0.0.1:8080/v1`. Regis
 }
 ```
 
-> **Note for Qwen4:** Qwen4's chat template supports `reasoning_effort` values `low`, `high`, and `xhigh` (not `medium`, which is `pi`'s default). Always pass `:high` or `--thinking high`.
+> **Note for Qwen4:** Qwen4's chat template supports `reasoning_effort` values `low`, `high`, and `xhigh` (not `medium`, which is `pi`'s default). Always pass `:high` or `--thinking high`. When **Strata-Metal Vision (`mmproj`)** is enabled, set `"input": ["text", "image"]` on the Strata model entry in `~/.pi/agent/models.json` so `pi` can send image attachments.
 
 ```bash
 # With Strata-Metal T=1 (default)
