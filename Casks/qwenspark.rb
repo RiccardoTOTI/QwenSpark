@@ -1,8 +1,8 @@
 cask "qwenspark" do
   arch arm: "arm64"
 
-  version "2.3.1"
-  sha256 "c67e7a4af9bb517aeb9fde983df7bf2a34c3be3134079f404cb5ac03083d4836"
+  version "2.4.0"
+  sha256 "d7e99e9ea625e6f3f01f163be6289404c9c4f8042a59171cef69ded9638c0372"
 
   url "https://github.com/RiccardoTOTI/QwenSpark/releases/download/v#{version}/QwenSpark-#{version}-#{arch}.zip"
   name "QwenSpark"
