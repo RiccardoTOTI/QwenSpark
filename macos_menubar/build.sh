@@ -32,14 +32,9 @@ done
 rm -rf "$APP_DIR" "$SCRIPT_DIR/LocalLLMToggle.app"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
-swiftc -O -framework Cocoa \
+swiftc -O -framework Cocoa -framework UserNotifications \
   "$SCRIPT_DIR/QwenSpark.swift" \
   -o "$MACOS_DIR/QwenSpark"
-
-if [[ -f "$REPO_ROOT/scripts/download_qwen4.sh" ]]; then
-  cp "$REPO_ROOT/scripts/download_qwen4.sh" "$RESOURCES_DIR/download_qwen4.sh"
-  chmod +x "$RESOURCES_DIR/download_qwen4.sh"
-fi
 
 if [[ -f "$SCRIPT_DIR/AppIcon.icns" ]]; then
   cp "$SCRIPT_DIR/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"

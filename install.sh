@@ -2,10 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CONTEXT_PRESET="64k"
-MODEL_PRESET="qwen4-iq3-xxs"
-NGRAM_PRESET="bf16"
-DOWNLOAD_MODEL=0
+MODE_PRESET="strata-t1"
 AUTO_YES=0
 DRY_RUN=0
 
@@ -13,16 +10,13 @@ usage() {
   cat <<'EOF'
 Usage: ./install.sh [options]
 
-Installs and configures QwenSpark for Qwen4-35B-A3B (llama.cpp on Apple Silicon),
+Installs and configures QwenSpark for Qwen4-35B-A3B (Strata-Metal on Apple Silicon),
 pi harness, QwenSpark.app in /Applications, local provider registration,
 and calibrated auto-compaction.
 
 Options:
-  --model <qwen4-iq3-xxs|qwen4-iq3-s>
-                            Default Qwen4 quantization profile (default: qwen4-iq3-xxs)
-  --context <32k|64k|128k>  Context window & compaction preset (default: 64k)
-  --ngram <bf16|q8_0>       Qwen4 n-gram shard precision if downloading (default: bf16)
-  --download-model          Download selected Qwen4 GGUF + n-gram shard via hf CLI
+  --mode <strata-t1|strata-t3>
+                            Default Strata-Metal mode (default: strata-t1)
   -y, --yes                 Auto-approve optional prerequisite installs (brew, node@22)
   --dry-run                 Show planned steps without modifying the system
   -h, --help                Show this help message
@@ -31,21 +25,9 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --model)
-      MODEL_PRESET="${2:-}"
+    --mode)
+      MODE_PRESET="${2:-}"
       shift 2
-      ;;
-    --context)
-      CONTEXT_PRESET="${2:-}"
-      shift 2
-      ;;
-    --ngram)
-      NGRAM_PRESET="${2:-}"
-      shift 2
-      ;;
-    --download-model)
-      DOWNLOAD_MODEL=1
-      shift
       ;;
     -y|--yes)
       AUTO_YES=1
@@ -67,45 +49,24 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-case "$MODEL_PRESET" in
-  qwen4-iq3-xxs)
-    DEFAULT_PI_MODEL="llama-cpp/qwen4-35b-a3b:high"
-    QWEN4_QUANT="iq3_xxs"
+case "$MODE_PRESET" in
+  strata-t1|t1)
+    MODE_PRESET="strata-t1"
+    DEFAULT_PI_MODEL="qwenspark/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS:high"
     ;;
-  qwen4-iq3-s)
-    DEFAULT_PI_MODEL="llama-cpp/qwen4-35b-a3b:high"
-    QWEN4_QUANT="iq3_s"
+  strata-t3|t3)
+    MODE_PRESET="strata-t3"
+    DEFAULT_PI_MODEL="qwenspark/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-Looped-T3:high"
     ;;
   *)
-    echo "Invalid --model value '$MODEL_PRESET'. Use 'qwen4-iq3-xxs' or 'qwen4-iq3-s'." >&2
+    echo "Invalid --mode value '$MODE_PRESET'. Use 'strata-t1' or 'strata-t3'." >&2
     exit 2
     ;;
 esac
 
-case "$CONTEXT_PRESET" in
-  128k|128K)
-    CTX_LABEL="128K"
-    CTX_WINDOW=131072
-    RESERVE_TOKENS=16384
-    KEEP_RECENT_TOKENS=32768
-    ;;
-  64k|64K)
-    CTX_LABEL="64K"
-    CTX_WINDOW=65536
-    RESERVE_TOKENS=10240
-    KEEP_RECENT_TOKENS=16384
-    ;;
-  32k|32K)
-    CTX_LABEL="32K"
-    CTX_WINDOW=32768
-    RESERVE_TOKENS=6144
-    KEEP_RECENT_TOKENS=8192
-    ;;
-  *)
-    echo "Invalid --context value '$CONTEXT_PRESET'. Use '32k', '64k', or '128k'." >&2
-    exit 2
-    ;;
-esac
+CTX_WINDOW=524288
+RESERVE_TOKENS=16384
+KEEP_RECENT_TOKENS=32768
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "This installer targets macOS (Apple Silicon)." >&2
@@ -140,7 +101,7 @@ confirm() {
 # ---------------------------------------------------------------------------
 # Step 1: Prerequisites (Homebrew + Node.js 22 / npm)
 # ---------------------------------------------------------------------------
-log "Step 1/6: Checking prerequisites (Homebrew & Node.js 22)"
+log "Step 1/5: Checking prerequisites (Homebrew & Node.js 22)"
 
 if ! command -v brew >/dev/null 2>&1; then
   if [[ -x /opt/homebrew/bin/brew ]]; then
@@ -192,27 +153,9 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Step 2: Install / verify llama.cpp (llama-server) via Homebrew
+# Step 2: Install pi harness
 # ---------------------------------------------------------------------------
-log "Step 2/6: Installing/verifying llama-server (llama.cpp) via Homebrew"
-
-if command -v llama-server >/dev/null 2>&1; then
-  echo "llama-server already installed: $(command -v llama-server) ($(llama-server --version 2>&1 | head -n 1))"
-  if ! llama-server --help 2>&1 | grep -q -- "--lazy-mode"; then
-    echo "Warning: installed llama-server lacks --lazy-mode/--ple (required for Qwen4 SSD streaming)."
-    echo "         Run 'brew upgrade llama.cpp' (requires llama.cpp >= 1.1.1)."
-  elif [[ -f /opt/homebrew/lib/libllama.dylib ]] && ! strings /opt/homebrew/lib/libllama.dylib 2>/dev/null | grep -qx "qwen4"; then
-    echo "Warning: installed llama.cpp lacks Qwen4 architecture/pre-tokenizer support."
-    echo "         Run 'brew upgrade llama.cpp' (requires llama.cpp >= 1.1.1)."
-  fi
-else
-  run_cmd brew install llama.cpp
-fi
-
-# ---------------------------------------------------------------------------
-# Step 3: Install pi harness
-# ---------------------------------------------------------------------------
-log "Step 3/6: Installing pi harness"
+log "Step 2/5: Installing pi harness"
 
 export PATH="$HOME/.local/bin:$PATH"
 if command -v pi >/dev/null 2>&1; then
@@ -226,16 +169,16 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Step 4: Build QwenSpark.app and install to /Applications
+# Step 3: Build QwenSpark.app and install to /Applications
 # ---------------------------------------------------------------------------
-log "Step 4/6: Building QwenSpark.app and installing to /Applications"
+log "Step 3/5: Building QwenSpark.app and installing to /Applications"
 
 if ! command -v swiftc >/dev/null 2>&1; then
   echo "swiftc not found. Install Xcode Command Line Tools first: xcode-select --install" >&2
   exit 1
 fi
 
-run_cmd chmod +x "$SCRIPT_DIR/macos_menubar/build.sh" "$SCRIPT_DIR/scripts/download_qwen4.sh"
+run_cmd chmod +x "$SCRIPT_DIR/macos_menubar/build.sh"
 run_cmd "$SCRIPT_DIR/macos_menubar/build.sh"
 
 # Stop any running QwenSpark (or legacy LocalLLMToggle) instance before replacing.
@@ -259,32 +202,22 @@ fi
 
 # Pre-configure menu bar app defaults to match installer flags
 if [[ "$DRY_RUN" -eq 0 ]]; then
-  defaults write com.riccardototi.qwenspark QwenSpark.selectedModel -string "$MODEL_PRESET"
-  defaults write com.riccardototi.qwenspark QwenSpark.selectedContext -int "$CTX_WINDOW"
-fi
-
-if [[ "$DOWNLOAD_MODEL" -eq 1 && -n "$QWEN4_QUANT" ]]; then
-  log "Downloading Qwen4-35B-A3B (${QWEN4_QUANT}) + n-gram (${NGRAM_PRESET})"
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    "$SCRIPT_DIR/scripts/download_qwen4.sh" --quant "$QWEN4_QUANT" --ngram "$NGRAM_PRESET" --dry-run
-  else
-    "$SCRIPT_DIR/scripts/download_qwen4.sh" --quant "$QWEN4_QUANT" --ngram "$NGRAM_PRESET"
-  fi
+  defaults write com.riccardototi.qwenspark QwenSpark.selectedEngine -string "$MODE_PRESET"
 fi
 
 run_cmd open /Applications/QwenSpark.app
 
 # ---------------------------------------------------------------------------
-# Step 5: Register local llama-cpp provider in ~/.pi/agent/models.json
+# Step 4: Register local qwenspark (Strata-Metal) provider in ~/.pi/agent/models.json
 # ---------------------------------------------------------------------------
-log "Step 5/6: Registering local provider in ~/.pi/agent/models.json (${CTX_WINDOW} context)"
+log "Step 4/5: Registering local provider in ~/.pi/agent/models.json (${CTX_WINDOW} context)"
 
 PI_AGENT_DIR="$HOME/.pi/agent"
 MODELS_FILE="$PI_AGENT_DIR/models.json"
 SETTINGS_FILE="$PI_AGENT_DIR/settings.json"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  echo "  [dry-run] Merge 'llama-cpp' provider (qwen4-35b-a3b, contextWindow=${CTX_WINDOW}) into $MODELS_FILE"
+  echo "  [dry-run] Merge 'qwenspark' provider (Strata-Metal, contextWindow=${CTX_WINDOW}) into $MODELS_FILE"
 else
   mkdir -p "$PI_AGENT_DIR"
   python3 - "$MODELS_FILE" "$CTX_WINDOW" <<'PY'
@@ -308,19 +241,28 @@ if not isinstance(providers, dict):
     providers = {}
     data["providers"] = providers
 
-providers["llama-cpp"] = {
+providers["qwenspark"] = {
     "baseUrl": "http://127.0.0.1:8080/v1",
     "api": "openai-completions",
     "apiKey": "local",
     "models": [
         {
-            "id": "qwen4-35b-a3b",
-            "name": "Qwen4-35B-A3B GSQ-RCO (local llama.cpp + SSD streaming)",
+            "id": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS",
+            "name": "Qwen4-35B-A3B (Strata-Metal T=1 · 512K)",
             "reasoning": True,
             "input": ["text"],
             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
             "contextWindow": ctx_window,
-            "maxTokens": 8192,
+            "maxTokens": 32768,
+        },
+        {
+            "id": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-Looped-T3",
+            "name": "Qwen4-35B-A3B (Strata-Metal Looped T=3 · 512K)",
+            "reasoning": True,
+            "input": ["text"],
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+            "contextWindow": ctx_window,
+            "maxTokens": 32768,
         },
     ],
 }
@@ -331,9 +273,9 @@ PY
 fi
 
 # ---------------------------------------------------------------------------
-# Step 6: Configure auto-compaction in ~/.pi/agent/settings.json
+# Step 5: Configure auto-compaction in ~/.pi/agent/settings.json
 # ---------------------------------------------------------------------------
-log "Step 6/6: Configuring auto-compaction in ~/.pi/agent/settings.json"
+log "Step 5/5: Configuring auto-compaction in ~/.pi/agent/settings.json"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "  [dry-run] Merge compaction (reserveTokens=${RESERVE_TOKENS}, keepRecentTokens=${KEEP_RECENT_TOKENS}) into $SETTINGS_FILE"
@@ -369,17 +311,15 @@ fi
 cat <<EOF
 
 Done! Summary:
-  - llama-server:    $(command -v llama-server 2>/dev/null || echo "planned via brew")
   - pi harness:      $(command -v pi 2>/dev/null || echo "planned via npm")
-  - Menu bar app:    /Applications/QwenSpark.app (default: ${MODEL_PRESET}, ${CTX_LABEL})
-  - Provider config: $MODELS_FILE (qwen4-35b-a3b, contextWindow=${CTX_WINDOW})
+  - Menu bar app:    /Applications/QwenSpark.app (default: ${MODE_PRESET}, 512K)
+  - Provider config: $MODELS_FILE (qwenspark, contextWindow=${CTX_WINDOW})
   - Compaction:      $SETTINGS_FILE (reserveTokens=${RESERVE_TOKENS}, keepRecentTokens=${KEEP_RECENT_TOKENS})
 
 Next steps:
-  1. If you haven't downloaded Qwen4-35B-A3B weights yet:
-       ./scripts/download_qwen4.sh --quant ${QWEN4_QUANT} --ngram ${NGRAM_PRESET}
-  2. Click "○ Qwen4" in your macOS menu bar -> Start server (${CTX_LABEL})
+  1. Click "○ Qwen4" in your macOS menu bar -> Tools & Setup -> Install / Update Strata-Metal...
+  2. Click "Start Strata T1 (512K)" in your macOS menu bar
   3. Run pi in any project folder:
        pi --no-extensions --no-mcp --no-skills --model ${DEFAULT_PI_MODEL}
-  4. (Optional) Enable "Start at Login" from the menu bar dropdown.
+  4. (Optional) Enable "Start at Login" from Preferences.
 EOF
