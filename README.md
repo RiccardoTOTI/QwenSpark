@@ -25,7 +25,7 @@
   <a href="#supported-inference-engines"><img alt="Context 512K MFlashKV" src="https://img.shields.io/badge/context-512K_%C2%B7_MFlashKV-0EA5E9" /></a>
   <a href="#1-menu-bar-controls-qwensparkapp"><img alt="Vision mmproj Elastic" src="https://img.shields.io/badge/vision-mmproj_%C2%B7_Elastic-EC4899" /></a>
   <a href="https://github.com/RiccardoTOTI/strata-metal"><img alt="Engine Strata-Metal" src="https://img.shields.io/badge/engine-Strata--Metal_(Metal_4)-14B8A6" /></a>
-  <img alt="RAM 24 GB Unified" src="https://img.shields.io/badge/RAM-24_GB_Unified-6366F1" />
+  <img alt="RAM 24GB+ Unified" src="https://img.shields.io/badge/RAM-24_GB_Unified-6366F1" />
 </p>
 
 <p align="center">
