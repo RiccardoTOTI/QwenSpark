@@ -1437,6 +1437,8 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                 visionNote = ""
             }
             detailMenuItem.title = "Strata-Metal\(versionNote) \u{B7} \(depthNote)\(boostNote)\(arenaNote)\(visionNote) \u{B7} 512K"
+        } else if strataDir != nil {
+            detailMenuItem.title = "Missing config-\(selectedEngine.strataMode).json (Tools & Setup \u{2192} Install / Update Strata-Metal\u{2026})"
         } else {
             detailMenuItem.title = "Strata-Metal not installed (Tools & Setup \u{2192} Install Strata-Metal\u{2026})"
         }
@@ -1945,6 +1947,54 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         }
     }
 
+    private func recentLogSnippet(maxLines: Int = 6) -> String? {
+        for path in [logPath, activeLogPath()] {
+            guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
+            let lines = content
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            guard !lines.isEmpty else { continue }
+            var snippet = lines.suffix(maxLines).joined(separator: "\n")
+            if snippet.count > 600 {
+                snippet = String(snippet.suffix(600))
+            }
+            return snippet
+        }
+        return nil
+    }
+
+    private func presentStartErrorAlert(
+        title: String,
+        message: String,
+        offerInstall: Bool = false,
+        offerOpenLog: Bool = false
+    ) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+
+        var buttonActions: [NSApplication.ModalResponse: () -> Void] = [:]
+        if offerInstall {
+            let btn = alert.addButton(withTitle: "Install / Update Strata-Metal\u{2026}")
+            buttonActions[NSApplication.ModalResponse(rawValue: btn.tag)] = { [weak self] in
+                self?.installStrataMetal()
+            }
+        }
+        if offerOpenLog {
+            let btn = alert.addButton(withTitle: "Open Server Log")
+            buttonActions[NSApplication.ModalResponse(rawValue: btn.tag)] = { [weak self] in
+                self?.openLog()
+            }
+        }
+        alert.addButton(withTitle: "OK")
+
+        let response = alert.runModal()
+        buttonActions[response]?()
+    }
+
     private func startServer(isAutoRestart: Bool = false) {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
@@ -1955,6 +2005,13 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             writeLogMessage("[\(Date())] \(lastErrorMessage!)")
             state = .stopped
             updateUI()
+            if !isAutoRestart {
+                presentStartErrorAlert(
+                    title: "Strata-Metal Not Installed",
+                    message: "Strata-Metal is not installed yet.\n\nRun Tools & Setup \u{2192} Install / Update Strata-Metal\u{2026} to download the engine and generate configs.",
+                    offerInstall: true
+                )
+            }
             return
         }
         let cfgPath = strataConfigPath(in: strataDir, mode: strataMode)
@@ -1963,6 +2020,14 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             writeLogMessage("[\(Date())] \(lastErrorMessage!)")
             state = .stopped
             updateUI()
+            if !isAutoRestart {
+                presentStartErrorAlert(
+                    title: "Missing Strata-Metal Config",
+                    message: "Could not find:\n\(cfgPath)\n\nSetup may have been interrupted before generating config files. Run Install / Update Strata-Metal\u{2026} to generate them.",
+                    offerInstall: true,
+                    offerOpenLog: true
+                )
+            }
             return
         }
         let runtimeCfgPath: String
@@ -1974,6 +2039,13 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             writeLogMessage("[\(Date())] \(err.localizedDescription)")
             state = .stopped
             updateUI()
+            if !isAutoRestart {
+                presentStartErrorAlert(
+                    title: "Cannot Start Strata-Metal",
+                    message: err.localizedDescription,
+                    offerOpenLog: true
+                )
+            }
             return
         }
         let executablePath = (strataDir as NSString).appendingPathComponent(".venv/bin/python")
@@ -2011,7 +2083,8 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             autoRestartAttempts = 0
         }
 
-        proc.terminationHandler = { [weak self] _ in
+        proc.terminationHandler = { [weak self] p in
+            let status = p.terminationStatus
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.serverProcess = nil
@@ -2022,7 +2095,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                     fh.closeFile()
                 }
                 if self.state == .starting || self.state == .runningManaged {
-                    self.handleUnexpectedExit()
+                    self.handleUnexpectedExit(exitStatus: status)
                 }
             }
         }
@@ -2035,13 +2108,21 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             updateUI()
         } catch {
             lastErrorMessage = "Start failed: \(error.localizedDescription)"
+            writeLogMessage("[\(Date())] \(lastErrorMessage!)")
             state = .stopped
             updateUI()
+            if !isAutoRestart {
+                presentStartErrorAlert(
+                    title: "Failed to Start Strata-Metal",
+                    message: error.localizedDescription,
+                    offerOpenLog: true
+                )
+            }
         }
     }
 
     /// Auto-restart with backoff after an unexpected crash (max 3 attempts).
-    private func handleUnexpectedExit() {
+    private func handleUnexpectedExit(exitStatus: Int32) {
         guard autoRestartEnabled else {
             state = .stopped
             lastErrorMessage = "Server exited unexpectedly."
@@ -2055,8 +2136,17 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             backoff = 2.0 * Double(autoRestartAttempts + 1)
         } else {
             state = .stopped
-            lastErrorMessage = "Server exited unexpectedly (auto-restart disabled after repeated crashes)."
+            lastErrorMessage = "Server exited unexpectedly (code \(exitStatus))."
             updateUI()
+            var alertBody = "Strata-Metal exited with status \(exitStatus) shortly after launch."
+            if let snippet = recentLogSnippet() {
+                alertBody += "\n\nLast log output:\n\(snippet)"
+            }
+            presentStartErrorAlert(
+                title: "Strata-Metal Exited Unexpectedly",
+                message: alertBody,
+                offerOpenLog: true
+            )
             return
         }
 
