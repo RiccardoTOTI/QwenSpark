@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 import ServiceManagement
 import UserNotifications
+import UniformTypeIdentifiers
 
 // MARK: - Memory sampling helpers
 
@@ -309,11 +310,13 @@ enum ServerState: Equatable {
 enum EngineBackend: String, CaseIterable {
     case strataT1 = "strata-t1"
     case strataT3 = "strata-t3"
+    case nemochonk = "nemochonk"
 
     var label: String {
         switch self {
-        case .strataT1: return "Strata-Metal T=1 (135+ tok/s \u{B7} 512K \u{B7} Default)"
-        case .strataT3: return "Strata-Metal Looped T=3 (92+ tok/s \u{B7} 7.5 GB \u{B7} 512K)"
+        case .strataT1: return "Qwen4-35B \u{B7} Strata T=1 (135+ tok/s \u{B7} 512K \u{B7} Default)"
+        case .strataT3: return "Qwen4-35B \u{B7} Strata Looped T=3 (92+ tok/s \u{B7} 7.5 GB \u{B7} 512K)"
+        case .nemochonk: return "NemoChonk-Nano-95B (27 tok/s \u{B7} 128K \u{B7} SSD Stream)"
         }
     }
 
@@ -321,13 +324,71 @@ enum EngineBackend: String, CaseIterable {
         switch self {
         case .strataT1: return "Strata T1"
         case .strataT3: return "Strata T3"
+        case .nemochonk: return "NemoChonk 95B"
         }
+    }
+
+    var isNemoChonk: Bool {
+        return self == .nemochonk
     }
 
     var strataMode: String {
         switch self {
         case .strataT1: return "t1"
         case .strataT3: return "t3"
+        case .nemochonk: return "nemochonk"
+        }
+    }
+}
+
+enum NemoChonkContext: Int, CaseIterable {
+    case ctx32k = 32768
+    case ctx64k = 65536
+    case ctx128k = 131072
+
+    var label: String {
+        switch self {
+        case .ctx32k: return "32K (32,768 tokens)"
+        case .ctx64k: return "64K (65,536 tokens)"
+        case .ctx128k: return "128K (131,072 tokens \u{B7} Default)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .ctx32k: return "32K"
+        case .ctx64k: return "64K"
+        case .ctx128k: return "128K"
+        }
+    }
+}
+
+enum NemoChonkArena: String, CaseIterable {
+    case fast11 = "11.0"
+    case low8 = "8.0"
+    case auto = "auto"
+
+    var label: String {
+        switch self {
+        case .fast11: return "11.0 GB (Fastest \u{B7} 24 GB Mac \u{B7} Default)"
+        case .low8: return "8.0 GB (Low RAM)"
+        case .auto: return "Auto (Dynamic Cap)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .fast11: return "Arena 11 GB"
+        case .low8: return "Arena 8 GB"
+        case .auto: return "Arena Auto"
+        }
+    }
+
+    var cliValue: String? {
+        switch self {
+        case .fast11: return "11.0"
+        case .low8: return "8.0"
+        case .auto: return nil
         }
     }
 }
@@ -406,13 +467,20 @@ private struct StrataReleaseInfo {
 
 final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     private let logPath = "/tmp/qwenspark-strata-server.log"
+    private let nemoLogPath = "/tmp/qwenspark-nemochonk-server.log"
     private static let defaultPort = 8080
     private static let legacyIQ3XXSFilename = "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
+    private static let nemoModelFilename = "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
+    private static let nemoModelURL = "https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/main/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
 
     private let defaultsEngineKey = "QwenSpark.selectedEngine"
     private let defaultsStrataBoostKey = "QwenSpark.enableMetal4Boost"
     private let defaultsStrataArenaKey = "QwenSpark.selectedStrataArena"
     private let defaultsStrataVisionKey = "QwenSpark.selectedStrataVision"
+    private let defaultsNemoContextKey = "QwenSpark.selectedNemoContext"
+    private let defaultsNemoArenaKey = "QwenSpark.selectedNemoArena"
+    private let defaultsNemoSpecKey = "QwenSpark.enableNemoSpec"
+    private let defaultsNemoModelPathKey = "QwenSpark.customNemoModelPath"
     private let defaultsTokInBarKey = "QwenSpark.showAvgTokensInMenuBar"
     private let defaultsPortKey = "QwenSpark.port"
     private let defaultsLastNotifiedReleaseKey = "QwenSpark.lastNotifiedStrataRelease"
@@ -460,6 +528,13 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var strataArenaItems: [StrataArenaProfile: NSMenuItem] = [:]
     private var strataVisionItems: [StrataVisionMode: NSMenuItem] = [:]
     private var strataVisionSetupItem: NSMenuItem!
+    private var nemoOptionsItem: NSMenuItem!
+    private var nemoContextItems: [NemoChonkContext: NSMenuItem] = [:]
+    private var nemoArenaItems: [NemoChonkArena: NSMenuItem] = [:]
+    private var nemoSpecMenuItem: NSMenuItem!
+    private var nemoSelectModelItem: NSMenuItem!
+    private var nemoPackExpertsItem: NSMenuItem!
+    private var nemoInstallModelItem: NSMenuItem!
     private var toolsMenuItem: NSMenuItem!
     private var installStrataMenuItem: NSMenuItem!
     private var checkUpdatesMenuItem: NSMenuItem!
@@ -471,6 +546,10 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var enableMetal4Boost: Bool = true
     private var selectedStrataArena: StrataArenaProfile = .resident
     private var selectedStrataVision: StrataVisionMode = .off
+    private var selectedNemoContext: NemoChonkContext = .ctx128k
+    private var selectedNemoArena: NemoChonkArena = .fast11
+    private var enableNemoSpec: Bool = false
+    private var customNemoModelPath: String?
     private var state: ServerState = .stopped
     private var healthCheckInFlight = false
     private var lastErrorMessage: String?
@@ -593,6 +672,84 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         return missing
     }
 
+    private func resolveNemoChonkBinary(in dir: String) -> String? {
+        let fm = FileManager.default
+        let candidates = [
+            (dir as NSString).appendingPathComponent("bin/strata-nemochonk"),
+            (dir as NSString).appendingPathComponent("build-q4-metal/strata-nemochonk"),
+        ].filter { fm.isExecutableFile(atPath: $0) }
+        guard !candidates.isEmpty else { return nil }
+        if candidates.count == 1 { return candidates[0] }
+        return candidates.max { a, b in
+            let da = (try? fm.attributesOfItem(atPath: a)[.modificationDate] as? Date) ?? .distantPast
+            let db = (try? fm.attributesOfItem(atPath: b)[.modificationDate] as? Date) ?? .distantPast
+            return da < db
+        }
+    }
+
+    private func resolveNemoChonkModelPath(in strataDir: String?) -> String? {
+        if let custom = customNemoModelPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            let expanded = (custom as NSString).expandingTildeInPath
+            if isNonEmptyFile(expanded) {
+                return expanded
+            }
+        }
+        if let envPath = ProcessInfo.processInfo.environment["STRATA_NEMOCHONK_MODEL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envPath.isEmpty {
+            let expanded = (envPath as NSString).expandingTildeInPath
+            if isNonEmptyFile(expanded) {
+                return expanded
+            }
+        }
+
+        let fm = FileManager.default
+        var scanRoots: [String] = []
+        if let dir = strataDir {
+            scanRoots.append((dir as NSString).appendingPathComponent("models"))
+        }
+        scanRoots.append((NSHomeDirectory() as NSString).appendingPathComponent(".local/share/local-llm/models"))
+
+        var found: [String] = []
+        for root in scanRoots {
+            guard let topEntries = try? fm.contentsOfDirectory(atPath: root) else { continue }
+            for entry in topEntries.sorted() {
+                let full = (root as NSString).appendingPathComponent(entry)
+                let lower = entry.lowercased()
+                if lower.hasSuffix(".gguf"), !lower.hasSuffix(".part"), lower.contains("nemochonk"), isNonEmptyFile(full) {
+                    found.append(full)
+                    continue
+                }
+                var isDir: ObjCBool = false
+                if lower.contains("nemochonk"), fm.fileExists(atPath: full, isDirectory: &isDir), isDir.boolValue,
+                   let subEntries = try? fm.contentsOfDirectory(atPath: full) {
+                    for sub in subEntries.sorted() {
+                        let subLower = sub.lowercased()
+                        if subLower.hasSuffix(".gguf"), !subLower.hasSuffix(".part"), subLower.contains("nemochonk") {
+                            let subFull = (full as NSString).appendingPathComponent(sub)
+                            if isNonEmptyFile(subFull) {
+                                found.append(subFull)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let preferred = found.first(where: { $0.lowercased().contains("ud-iq2_xxs") }) {
+            return preferred
+        }
+        return found.first
+    }
+
+    private func hasPackedNemoExperts(for modelPath: String) -> Bool {
+        return isNonEmptyFile(modelPath + ".experts")
+    }
+
+    private func nemoProfilePath(for modelPath: String) -> String {
+        let dir = (modelPath as NSString).deletingLastPathComponent
+        return (dir as NSString).appendingPathComponent("nc_profile.bin")
+    }
+
     private func resolveStrataDir() -> String? {
         var candidates: [String] = []
         if let custom = ProcessInfo.processInfo.environment["STRATA_METAL_DIR"], !custom.isEmpty {
@@ -607,7 +764,9 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         let fm = FileManager.default
         for dir in candidates {
             let py = (dir as NSString).appendingPathComponent(".venv/bin/python")
-            if resolveStrataBinary(in: dir) != nil && fm.isExecutableFile(atPath: py) {
+            let hasStrata = resolveStrataBinary(in: dir) != nil && fm.isExecutableFile(atPath: py)
+            let hasNemo = resolveNemoChonkBinary(in: dir) != nil
+            if hasStrata || hasNemo {
                 return dir
             }
         }
@@ -619,6 +778,9 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     }
 
     private func activeLogPath() -> String {
+        if selectedEngine.isNemoChonk {
+            return nemoLogPath
+        }
         if let dir = resolveStrataDir() {
             let mode = selectedEngine.strataMode
             let logNames = (mode == "t3")
@@ -1116,6 +1278,25 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         } else {
             selectedStrataVision = .off
         }
+        let rawNemoCtx = defaults.integer(forKey: defaultsNemoContextKey)
+        if let parsedCtx = NemoChonkContext(rawValue: rawNemoCtx) {
+            selectedNemoContext = parsedCtx
+        } else {
+            selectedNemoContext = .ctx128k
+        }
+        if let rawNemoArena = defaults.string(forKey: defaultsNemoArenaKey),
+           let parsedNemoArena = NemoChonkArena(rawValue: rawNemoArena) {
+            selectedNemoArena = parsedNemoArena
+        } else {
+            let ramGiB = Double(totalPhysicalMemory) / (1024.0 * 1024.0 * 1024.0)
+            selectedNemoArena = (ramGiB >= 22.0) ? .fast11 : .low8
+        }
+        if defaults.object(forKey: defaultsNemoSpecKey) != nil {
+            enableNemoSpec = defaults.bool(forKey: defaultsNemoSpecKey)
+        } else {
+            enableNemoSpec = false
+        }
+        customNemoModelPath = defaults.string(forKey: defaultsNemoModelPathKey)
         if defaults.object(forKey: defaultsTokInBarKey) != nil {
             showAvgTokensInMenuBar = defaults.bool(forKey: defaultsTokInBarKey)
         }
@@ -1131,6 +1312,14 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         defaults.set(enableMetal4Boost, forKey: defaultsStrataBoostKey)
         defaults.set(selectedStrataArena.rawValue, forKey: defaultsStrataArenaKey)
         defaults.set(selectedStrataVision.rawValue, forKey: defaultsStrataVisionKey)
+        defaults.set(selectedNemoContext.rawValue, forKey: defaultsNemoContextKey)
+        defaults.set(selectedNemoArena.rawValue, forKey: defaultsNemoArenaKey)
+        defaults.set(enableNemoSpec, forKey: defaultsNemoSpecKey)
+        if let path = customNemoModelPath, !path.isEmpty {
+            defaults.set(path, forKey: defaultsNemoModelPathKey)
+        } else {
+            defaults.removeObject(forKey: defaultsNemoModelPathKey)
+        }
         defaults.set(showAvgTokensInMenuBar, forKey: defaultsTokInBarKey)
         defaults.set(port, forKey: defaultsPortKey)
     }
@@ -1259,6 +1448,81 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         strataOptionsItem.image = sfIcon("slider.horizontal.3")
         strataOptionsItem.submenu = strataSubmenu
         menu.addItem(strataOptionsItem)
+
+        // Contextual NemoChonk-Nano-95B options submenu
+        let nemoSubmenu = NSMenu()
+        let nemoCtxHeader = NSMenuItem(title: "Context Window", action: nil, keyEquivalent: "")
+        nemoCtxHeader.isEnabled = false
+        nemoSubmenu.addItem(nemoCtxHeader)
+        for ctx in NemoChonkContext.allCases {
+            let item = NSMenuItem(
+                title: ctx.label,
+                action: #selector(selectNemoContextItem(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = ctx.rawValue
+            nemoSubmenu.addItem(item)
+            nemoContextItems[ctx] = item
+        }
+
+        nemoSubmenu.addItem(.separator())
+        let nemoArenaHeader = NSMenuItem(title: "Expert Arena (SSD Streaming)", action: nil, keyEquivalent: "")
+        nemoArenaHeader.isEnabled = false
+        nemoSubmenu.addItem(nemoArenaHeader)
+        for arena in NemoChonkArena.allCases {
+            let item = NSMenuItem(
+                title: arena.label,
+                action: #selector(selectNemoArenaItem(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = arena.rawValue
+            nemoSubmenu.addItem(item)
+            nemoArenaItems[arena] = item
+        }
+
+        nemoSubmenu.addItem(.separator())
+        nemoSpecMenuItem = NSMenuItem(
+            title: "Lossless Speculative Decoding (--spec 6 \u{B7} Copy/Edit)",
+            action: #selector(toggleNemoSpec),
+            keyEquivalent: ""
+        )
+        nemoSpecMenuItem.target = self
+        nemoSubmenu.addItem(nemoSpecMenuItem)
+
+        nemoSubmenu.addItem(.separator())
+        nemoSelectModelItem = NSMenuItem(
+            title: "Select NemoChonk GGUF Model\u{2026}",
+            action: #selector(selectNemoChonkModel),
+            keyEquivalent: ""
+        )
+        nemoSelectModelItem.target = self
+        nemoSelectModelItem.image = sfIcon("folder")
+        nemoSubmenu.addItem(nemoSelectModelItem)
+
+        nemoPackExpertsItem = NSMenuItem(
+            title: "Pack STRX Experts (.experts)\u{2026}",
+            action: #selector(packNemoChonkExperts),
+            keyEquivalent: ""
+        )
+        nemoPackExpertsItem.target = self
+        nemoPackExpertsItem.image = sfIcon("shippingbox")
+        nemoSubmenu.addItem(nemoPackExpertsItem)
+
+        nemoInstallModelItem = NSMenuItem(
+            title: "Download / Setup NemoChonk-Nano-95B\u{2026}",
+            action: #selector(installNemoChonkModel),
+            keyEquivalent: ""
+        )
+        nemoInstallModelItem.target = self
+        nemoInstallModelItem.image = sfIcon("arrow.down.circle")
+        nemoSubmenu.addItem(nemoInstallModelItem)
+
+        nemoOptionsItem = NSMenuItem(title: "NemoChonk Options", action: nil, keyEquivalent: "")
+        nemoOptionsItem.image = sfIcon("slider.horizontal.3")
+        nemoOptionsItem.submenu = nemoSubmenu
+        menu.addItem(nemoOptionsItem)
 
         menu.addItem(.separator())
 
@@ -1391,6 +1655,10 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     }
 
     private func activeRunLabel() -> String {
+        if selectedEngine.isNemoChonk {
+            let specSuffix = enableNemoSpec ? " \u{B7} Spec" : ""
+            return "NemoChonk 95B (\(selectedNemoContext.shortLabel)\(specSuffix))"
+        }
         let visionSuffix = selectedStrataVision.isEnabled ? " \u{B7} Vision" : ""
         return "\(selectedEngine.shortLabel) (512K\(visionSuffix))"
     }
@@ -1421,8 +1689,29 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         }
 
         let strataDir = resolveStrataDir()
-        if let dir = strataDir,
-           FileManager.default.fileExists(atPath: strataConfigPath(in: dir, mode: selectedEngine.strataMode)) {
+        let isNemo = selectedEngine.isNemoChonk
+        strataOptionsItem.isHidden = isNemo
+        nemoOptionsItem.isHidden = !isNemo
+
+        if isNemo {
+            let versionNote = installedStrataTag.map { " \u{B7} \($0)" } ?? ""
+            if let dir = strataDir, resolveNemoChonkBinary(in: dir) != nil {
+                if let modelPath = resolveNemoChonkModelPath(in: dir) {
+                    let packNote = hasPackedNemoExperts(for: modelPath) ? "STRX" : "GGUF (unpacked)"
+                    let specNote = enableNemoSpec ? " \u{B7} Spec 6" : ""
+                    detailMenuItem.title = "strata-nemochonk\(versionNote) \u{B7} \(packNote) \u{B7} \(selectedNemoArena.shortLabel)\(specNote) \u{B7} \(selectedNemoContext.shortLabel)"
+                    nemoPackExpertsItem.title = hasPackedNemoExperts(for: modelPath)
+                        ? "Re-pack STRX Experts (.experts)\u{2026}"
+                        : "Pack STRX Experts (.experts)\u{2026}"
+                } else {
+                    detailMenuItem.title = "NemoChonk GGUF not found (NemoChonk Options \u{2192} Download or Select GGUF\u{2026})"
+                    nemoPackExpertsItem.title = "Pack STRX Experts (.experts)\u{2026}"
+                }
+            } else {
+                detailMenuItem.title = "strata-nemochonk missing (Tools & Setup \u{2192} Update Strata-Metal\u{2026})"
+            }
+        } else if let dir = strataDir,
+                  FileManager.default.fileExists(atPath: strataConfigPath(in: dir, mode: selectedEngine.strataMode)) {
             let depthNote = (selectedEngine == .strataT3) ? "Looped T=3" : "Stock T=1"
             let boostNote = enableMetal4Boost ? " \u{B7} Metal 4 Boost" : ""
             let arenaNote = (selectedEngine == .strataT1) ? " \u{B7} \(selectedStrataArena.shortLabel)" : ""
@@ -1490,6 +1779,15 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         for (mode, item) in strataVisionItems {
             item.state = (selectedStrataVision == mode) ? .on : .off
         }
+        for (ctx, item) in nemoContextItems {
+            item.state = (selectedNemoContext == ctx) ? .on : .off
+        }
+        for (arena, item) in nemoArenaItems {
+            item.state = (selectedNemoArena == arena) ? .on : .off
+        }
+        nemoSpecMenuItem.state = enableNemoSpec ? .on : .off
+        nemoPackExpertsItem.isEnabled = (strataDir.flatMap { resolveNemoChonkBinary(in: $0) } != nil) &&
+                                        (resolveNemoChonkModelPath(in: strataDir) != nil)
         if let dir = strataDir, strataVisionMissingAssets(in: dir).isEmpty {
             strataVisionSetupItem.title = "Vision Ready (Reinstall / Update mmproj\u{2026})"
             strataVisionSetupItem.image = sfIcon("eye.fill")
@@ -1615,11 +1913,12 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     /// Base status title without the memory suffix.
     private func baseStateTitle() -> String {
         let activeName = selectedEngine.shortLabel
+        let idleName = selectedEngine.isNemoChonk ? "NemoChonk" : "Qwen4"
         switch state {
-        case .stopped: return "\u{25CB} Qwen4"
+        case .stopped: return "\u{25CB} \(idleName)"
         case .starting: return "\u{25D0} \(activeName)"
         case .runningManaged: return "\u{25CF} \(activeName)"
-        case .runningExternal: return "\u{25CF} Qwen4"
+        case .runningExternal: return "\u{25CF} \(idleName)"
         }
     }
 
@@ -1788,7 +2087,8 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
 
         var ctx = "\u{2014}"
         if let used = metrics.kvUsedTokens {
-            let total = metrics.kvMaxTokens ?? 524288
+            let fallbackTotal = selectedEngine.isNemoChonk ? selectedNemoContext.rawValue : 524288
+            let total = metrics.kvMaxTokens ?? fallbackTotal
             let ratio = Double(used) / Double(max(total, 1))
             let warn = ratio >= 0.9 ? " \u{26A0}\u{FE0F}" : ""
             ctx = "\(used) / \(total) tokens" + String(format: " (%.0f%%)%@", ratio * 100, warn)
@@ -1864,6 +2164,50 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
               let arena = StrataArenaProfile(rawValue: raw),
               selectedStrataArena != arena else { return }
         selectedStrataArena = arena
+        lastErrorMessage = nil
+        savePreferences()
+        restartIfManaged()
+    }
+
+    @objc private func selectNemoContextItem(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? Int,
+              let ctx = NemoChonkContext(rawValue: raw),
+              selectedNemoContext != ctx else { return }
+        selectedNemoContext = ctx
+        lastErrorMessage = nil
+        savePreferences()
+        restartIfManaged()
+    }
+
+    @objc private func selectNemoArenaItem(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let arena = NemoChonkArena(rawValue: raw),
+              selectedNemoArena != arena else { return }
+        selectedNemoArena = arena
+        lastErrorMessage = nil
+        savePreferences()
+        restartIfManaged()
+    }
+
+    @objc private func toggleNemoSpec() {
+        enableNemoSpec.toggle()
+        lastErrorMessage = nil
+        savePreferences()
+        restartIfManaged()
+    }
+
+    @objc private func selectNemoChonkModel() {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.title = "Select NemoChonk GGUF Model"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        if let ggufType = UTType(filenameExtension: "gguf") {
+            panel.allowedContentTypes = [ggufType]
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        customNemoModelPath = url.path
         lastErrorMessage = nil
         savePreferences()
         restartIfManaged()
@@ -1998,6 +2342,122 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private func startServer(isAutoRestart: Bool = false) {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+
+        if selectedEngine.isNemoChonk {
+            guard let strataDir = resolveStrataDir(),
+                  let ncBin = resolveNemoChonkBinary(in: strataDir) else {
+                lastErrorMessage = "strata-nemochonk missing. Update Strata-Metal (v0.3.00-metal.1+) via Tools & Setup."
+                writeLogMessage("[\(Date())] \(lastErrorMessage!)")
+                state = .stopped
+                updateUI()
+                if !isAutoRestart {
+                    presentStartErrorAlert(
+                        title: "strata-nemochonk Not Found",
+                        message: "The standalone NemoChonk-Nano-95B binary (strata-nemochonk) was not found.\n\nRun Tools & Setup \u{2192} Install / Update Strata-Metal\u{2026} to install v0.3.00-metal.1 or newer.",
+                        offerInstall: true
+                    )
+                }
+                return
+            }
+            guard let modelPath = resolveNemoChonkModelPath(in: strataDir) else {
+                lastErrorMessage = "NemoChonk GGUF not found. Open NemoChonk Options \u{2192} Download or Select GGUF\u{2026}"
+                writeLogMessage("[\(Date())] \(lastErrorMessage!)")
+                state = .stopped
+                updateUI()
+                if !isAutoRestart {
+                    NSApp.activate(ignoringOtherApps: true)
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "NemoChonk GGUF Model Not Found"
+                    alert.informativeText = "Download NemoChonk-Nano-95B-A7B-Preview (UD-IQ2_XXS, ~25 GB + ~22 GB STRX pack) or select an existing GGUF file."
+                    alert.addButton(withTitle: "Download / Setup\u{2026}")
+                    alert.addButton(withTitle: "Select GGUF\u{2026}")
+                    alert.addButton(withTitle: "Cancel")
+                    let resp = alert.runModal()
+                    if resp == .alertFirstButtonReturn {
+                        installNemoChonkModel()
+                    } else if resp == .alertSecondButtonReturn {
+                        selectNemoChonkModel()
+                    }
+                }
+                return
+            }
+
+            var ncArgs = [
+                "--model", modelPath,
+                "--context", String(selectedNemoContext.rawValue),
+                "--prompt-chunk", "1024",
+                "--host", "127.0.0.1",
+                "--port", String(port),
+                "--nfcheck",
+            ]
+            if let arenaVal = selectedNemoArena.cliValue {
+                ncArgs.append(contentsOf: ["--arena-gb", arenaVal])
+            }
+            if enableNemoSpec {
+                ncArgs.append(contentsOf: ["--spec", "6"])
+            }
+            let profPath = nemoProfilePath(for: modelPath)
+            if isNonEmptyFile(profPath) {
+                ncArgs.append(contentsOf: ["--expert-profile", profPath])
+            }
+            ncArgs.append(contentsOf: ["--dump-profile", profPath])
+
+            FileManager.default.createFile(atPath: nemoLogPath, contents: nil, attributes: nil)
+            logFileHandle = FileHandle(forWritingAtPath: nemoLogPath)
+
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: ncBin)
+            proc.arguments = ncArgs
+            proc.environment = env
+            proc.currentDirectoryURL = URL(fileURLWithPath: strataDir, isDirectory: true)
+            if let fh = logFileHandle {
+                proc.standardOutput = fh
+                proc.standardError = fh
+            }
+
+            lastLaunchDate = Date()
+            autoRestartEnabled = true
+            if !isAutoRestart {
+                autoRestartAttempts = 0
+            }
+
+            proc.terminationHandler = { [weak self] p in
+                let status = p.terminationStatus
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.serverProcess = nil
+                    if let fh = self.logFileHandle {
+                        self.logFileHandle = nil
+                        fh.closeFile()
+                    }
+                    if self.state == .starting || self.state == .runningManaged {
+                        self.handleUnexpectedExit(exitStatus: status)
+                    }
+                }
+            }
+
+            do {
+                try proc.run()
+                serverProcess = proc
+                lastErrorMessage = nil
+                state = .starting
+                updateUI()
+            } catch {
+                lastErrorMessage = "Start failed: \(error.localizedDescription)"
+                writeLogMessage("[\(Date())] \(lastErrorMessage!)")
+                state = .stopped
+                updateUI()
+                if !isAutoRestart {
+                    presentStartErrorAlert(
+                        title: "Failed to Start strata-nemochonk",
+                        message: error.localizedDescription,
+                        offerOpenLog: true
+                    )
+                }
+            }
+            return
+        }
 
         let strataMode = selectedEngine.strataMode
         guard let strataDir = resolveStrataDir() else {
@@ -2351,6 +2811,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                   rm -rf "$TARGET/bin"
                   cp -R "$TMP_DL/${PKG_NAME}/bin" "$TARGET/bin"
                   chmod +x "$TARGET/bin/strata"
+                  [[ -f "$TARGET/bin/strata-nemochonk" ]] && chmod +x "$TARGET/bin/strata-nemochonk"
                   [[ -f "$TARGET/bin/strata-vision" ]] && chmod +x "$TARGET/bin/strata-vision"
                   xattr -dr com.apple.quarantine "$TARGET/bin" 2>/dev/null || true
                   PREBUILT_OK=1
@@ -2536,10 +2997,131 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         }
     }
 
+    @objc private func packNemoChonkExperts() {
+        guard let strataDir = resolveStrataDir(),
+              let ncBin = resolveNemoChonkBinary(in: strataDir) else {
+            presentStartErrorAlert(
+                title: "strata-nemochonk Not Found",
+                message: "Install or update Strata-Metal first via Tools & Setup \u{2192} Install / Update Strata-Metal\u{2026}",
+                offerInstall: true
+            )
+            return
+        }
+        guard let modelPath = resolveNemoChonkModelPath(in: strataDir) else {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "NemoChonk GGUF Not Found"
+            alert.informativeText = "Select or download the NemoChonk GGUF model before packing STRX experts."
+            alert.runModal()
+            return
+        }
+        let outPath = modelPath + ".experts"
+        let escapedBin = ncBin.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedModel = modelPath.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedOut = outPath.replacingOccurrences(of: "'", with: "'\\''")
+        let commandPath = "/tmp/qwenspark-pack-nemochonk.command"
+        let scriptContent = """
+        #!/usr/bin/env bash
+        set -euo pipefail
+        echo "=== QwenSpark: Packing NemoChonk STRX Experts ==="
+        echo "Model:  '\(escapedModel)'"
+        echo "Output: '\(escapedOut)'"
+        '\(escapedBin)' --model '\(escapedModel)' --pack-experts '\(escapedOut)'
+        echo ""
+        echo "STRX pack complete! You can close this window and start NemoChonk 95B from QwenSpark."
+        """
+        do {
+            try scriptContent.write(toFile: commandPath, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: commandPath)
+            NSWorkspace.shared.open(URL(fileURLWithPath: commandPath))
+        } catch {
+            lastErrorMessage = "Failed to launch STRX packer: \(error.localizedDescription)"
+            updateUI()
+        }
+    }
+
+    @objc private func installNemoChonkModel() {
+        guard let strataDir = resolveStrataDir(),
+              let ncBin = resolveNemoChonkBinary(in: strataDir) else {
+            presentStartErrorAlert(
+                title: "strata-nemochonk Not Found",
+                message: "Install or update Strata-Metal (v0.3.00-metal.1+) first via Tools & Setup \u{2192} Install / Update Strata-Metal\u{2026}",
+                offerInstall: true
+            )
+            return
+        }
+        let destDir = (strataDir as NSString).appendingPathComponent("models/nemochonk-nano-95b-ud-iq2xxs")
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Download / Setup NemoChonk-Nano-95B"
+        alert.informativeText = "Downloads NemoChonk-Nano-95B-A7B-Preview (UD-IQ2_XXS, ~25 GB) from Hugging Face into:\n\(destDir)\n\nand packs the contiguous STRX v1 expert file (~22 GB) for fast SSD streaming at 128K context.\n\nEnsure ~50 GB of free SSD space."
+        alert.addButton(withTitle: "Run Setup in Terminal")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let modelFile = (destDir as NSString).appendingPathComponent(Self.nemoModelFilename)
+        let escapedBin = ncBin.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedDir = destDir.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedModel = modelFile.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedURL = Self.nemoModelURL.replacingOccurrences(of: "'", with: "'\\''")
+        let commandPath = "/tmp/qwenspark-install-nemochonk.command"
+        let scriptContent = """
+        #!/usr/bin/env bash
+        set -euo pipefail
+        BIN='\(escapedBin)'
+        DEST_DIR='\(escapedDir)'
+        MODEL_FILE='\(escapedModel)'
+        MODEL_URL='\(escapedURL)'
+        mkdir -p "$DEST_DIR"
+
+        echo "=== QwenSpark: Setting up NemoChonk-Nano-95B-A7B (UD-IQ2_XXS) ==="
+        if [[ -f "$MODEL_FILE" && -s "$MODEL_FILE" ]]; then
+          echo "Found existing GGUF: $MODEL_FILE"
+        else
+          echo "Downloading GGUF (~25 GB) -> $MODEL_FILE"
+          curl -fL -C - --retry 5 --retry-delay 3 -o "$MODEL_FILE.part" "$MODEL_URL"
+          SIZE="$(stat -f%z "$MODEL_FILE.part" 2>/dev/null || echo 0)"
+          MAGIC="$(head -c 4 "$MODEL_FILE.part" 2>/dev/null || true)"
+          if (( SIZE < 1000000000 )) || [[ "$MAGIC" != "GGUF" ]]; then
+            echo "ERROR: downloaded GGUF looks invalid (size=$SIZE, magic=$MAGIC)." >&2
+            exit 1
+          fi
+          mv "$MODEL_FILE.part" "$MODEL_FILE"
+        fi
+
+        if [[ -f "${MODEL_FILE}.experts" && -s "${MODEL_FILE}.experts" ]]; then
+          echo "Found existing STRX expert pack: ${MODEL_FILE}.experts"
+        else
+          echo "Packing contiguous STRX v1 experts (~22 GB)..."
+          "$BIN" --model "$MODEL_FILE" --pack-experts "${MODEL_FILE}.experts"
+        fi
+
+        echo ""
+        echo "NemoChonk-Nano-95B is ready! You can close this window and start NemoChonk 95B from QwenSpark."
+        """
+        do {
+            try scriptContent.write(toFile: commandPath, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: commandPath)
+            NSWorkspace.shared.open(URL(fileURLWithPath: commandPath))
+        } catch {
+            lastErrorMessage = "Failed to launch NemoChonk setup: \(error.localizedDescription)"
+            updateUI()
+        }
+    }
+
     @objc private func openModelsFolder() {
         let dirPath: String
-        if let strataDir = resolveStrataDir() {
-            dirPath = (strataDir as NSString).appendingPathComponent("models/qwen4-gsq-iq3xxs")
+        let strataDir = resolveStrataDir()
+        if selectedEngine.isNemoChonk {
+            if let modelPath = resolveNemoChonkModelPath(in: strataDir) {
+                dirPath = (modelPath as NSString).deletingLastPathComponent
+            } else if let sDir = strataDir {
+                dirPath = (sDir as NSString).appendingPathComponent("models")
+            } else {
+                dirPath = (NSHomeDirectory() as NSString).appendingPathComponent(".local/share/local-llm/models")
+            }
+        } else if let sDir = strataDir {
+            dirPath = (sDir as NSString).appendingPathComponent("models/qwen4-gsq-iq3xxs")
         } else {
             dirPath = qwen4ModelsDir
         }

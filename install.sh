@@ -15,7 +15,7 @@ pi harness, QwenSpark.app in /Applications, local provider registration,
 and calibrated auto-compaction.
 
 Options:
-  --mode <strata-t1|strata-t3>
+  --mode <strata-t1|strata-t3|nemochonk>
                             Default Strata-Metal mode (default: strata-t1)
   -y, --yes                 Auto-approve optional prerequisite installs (brew, node@22)
   --dry-run                 Show planned steps without modifying the system
@@ -58,8 +58,12 @@ case "$MODE_PRESET" in
     MODE_PRESET="strata-t3"
     DEFAULT_PI_MODEL="qwenspark/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-Looped-T3:high"
     ;;
+  nemochonk|nc)
+    MODE_PRESET="nemochonk"
+    DEFAULT_PI_MODEL="qwenspark/NemoChonk-Nano-95B-Metal"
+    ;;
   *)
-    echo "Invalid --mode value '$MODE_PRESET'. Use 'strata-t1' or 'strata-t3'." >&2
+    echo "Invalid --mode value '$MODE_PRESET'. Use 'strata-t1', 'strata-t3', or 'nemochonk'." >&2
     exit 2
     ;;
 esac
@@ -264,6 +268,15 @@ providers["qwenspark"] = {
             "contextWindow": ctx_window,
             "maxTokens": 32768,
         },
+        {
+            "id": "NemoChonk-Nano-95B-Metal",
+            "name": "NemoChonk-Nano-95B-A7B (Strata-Metal SSD Stream · 128K)",
+            "reasoning": True,
+            "input": ["text"],
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+            "contextWindow": 131072,
+            "maxTokens": 32768,
+        },
     ],
 }
 
@@ -308,17 +321,25 @@ print(f"Updated {path}")
 PY
 fi
 
+if [[ "$MODE_PRESET" == "nemochonk" ]]; then
+  SUMMARY_CTX="128K"
+  START_LABEL="Start NemoChonk 95B (128K)"
+else
+  SUMMARY_CTX="512K"
+  START_LABEL="Start Strata T1 (512K)"
+fi
+
 cat <<EOF
 
 Done! Summary:
   - pi harness:      $(command -v pi 2>/dev/null || echo "planned via npm")
-  - Menu bar app:    /Applications/QwenSpark.app (default: ${MODE_PRESET}, 512K)
+  - Menu bar app:    /Applications/QwenSpark.app (default: ${MODE_PRESET}, ${SUMMARY_CTX})
   - Provider config: $MODELS_FILE (qwenspark, contextWindow=${CTX_WINDOW})
   - Compaction:      $SETTINGS_FILE (reserveTokens=${RESERVE_TOKENS}, keepRecentTokens=${KEEP_RECENT_TOKENS})
 
 Next steps:
-  1. Click "○ Qwen4" in your macOS menu bar -> Tools & Setup -> Install / Update Strata-Metal...
-  2. Click "Start Strata T1 (512K)" in your macOS menu bar
+  1. Click "○ Qwen4" (or "○ NemoChonk") in your macOS menu bar -> Tools & Setup -> Install / Update Strata-Metal...
+  2. Click "${START_LABEL}" in your macOS menu bar
   3. Run pi in any project folder:
        pi --no-extensions --no-mcp --no-skills --model ${DEFAULT_PI_MODEL}
   4. (Optional) Enable "Start at Login" from Preferences.

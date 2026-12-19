@@ -5,7 +5,7 @@
 <h1 align="center">QwenSpark</h1>
 
 <p align="center">
-  <strong>Native macOS Apple Silicon control center for <code>Qwen4-35B-A3B</code></strong>
+  <strong>Native macOS Apple Silicon control center for <code>Qwen4-35B-A3B</code> &amp; <code>NemoChonk-Nano-95B-A7B</code></strong>
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@
   <img src="./docs/qwenspark-menu.webp" alt="QwenSpark macOS menu bar UI with live memory graph" width="360" />
 </p>
 
-Native, zero-dependency macOS menu bar control center and toolkit for running **`Qwen4-35B-A3B` GSQ-RCO** locally on **24 GB Apple Silicon Macs** via **`Strata-Metal`** (tested on **MacBook Pro M4 Pro, 24 GB unified memory, macOS 26+ Metal 4**), with automatic engine release update alerts and **`pi`** coding harness integration.
+Native, zero-dependency macOS menu bar control center and toolkit for running **`Qwen4-35B-A3B` GSQ-RCO** and **`NemoChonk-Nano-95B-A7B`** locally on **24 GB Apple Silicon Macs** via **`Strata-Metal`** (`v0.3.00-metal.1+`, tested on **MacBook Pro M4 Pro, 24 GB unified memory, macOS 26+ Metal 4**), with automatic engine release update alerts and **`pi`** coding harness integration.
 
 ### Supported Strata-Metal Modes
 
@@ -40,6 +40,7 @@ Native, zero-dependency macOS menu bar control center and toolkit for running **
 |---|---|---:|---:|---:|---|
 | **`Strata-Metal T=1`** *(Default)* | macOS 26+ (Metal 4) | **~135+ tok/s** (`DFlash 2`, Zero-Cut) | **512K** (`MFlashKV`) | **~16.9 GB** *(or ~12.5 GB Balanced)* | Maximum speed, lossless `0`-cut decode, daily coding & long context |
 | **`Strata-Metal Looped T=3`** | macOS 26+ (Metal 4) | **~92+ tok/s** (`DFlash 2`) | **512K** (`MFlashKV`) | **~7.5 GB** | Tight RAM headroom, `-22%` `<think>` tokens on large codebases |
+| **`NemoChonk-Nano-95B`** *(SSD Stream)* | macOS 26+ (Metal 4, `v0.3.00-metal.1+`) | **27.3 tok/s** *(0K)* · **22.1–23.3 tok/s** *(128K)* · **284.8 tok/s** *(128K prefill)* | **128K** (`DSA`) | **~10.2 GB** | Frontier 95B MoE on 24 GB via contiguous `STRX` SSD streaming |
 
 ---
 
@@ -91,7 +92,8 @@ Located in [`macos_menubar/`](./macos_menubar):
 - **Live Status & Menu Bar Telemetry:** `● Strata T1 · 16.9 GB · 135+ tok/s`, `◐ ...` while loading, `○ Qwen4` when stopped (with an unobtrusive `↑` indicator when a new Strata-Metal release is available). Toggle `Show Avg tok/s in Menu Bar` anytime.
 - **Automatic Strata-Metal Release Update Alerts:** checks [GitHub Releases](https://github.com/RiccardoTOTI/strata-metal/releases/latest) at launch and every 4 hours (plus manual **Check for Engine Updates**), fires a native macOS notification once per new release tag, surfaces a top-level **`Update Available: Strata-Metal vX.Y.Z…`** banner, and highlights **`Tools & Setup • Update → Update Strata-Metal (vOld → vNew)…`** with one-click Terminal upgrade & release notes.
 - **Memory History Graph:** full-width aligned chart inside the menu (Model vs System memory) sampled via zero-overhead `proc_listchildpids` + `proc_pid_rusage` syscalls, with high-pressure alerts above 85%.
-- **Strata-Metal Mode Switcher:** switch between **`Strata-Metal T=1`** *(default)* and **`Strata-Metal Looped T=3`** — restarts a running server automatically on the same port.
+- **Strata-Metal Mode Switcher:** switch between **`Qwen4-35B · Strata T=1`** *(default)*, **`Qwen4-35B · Strata Looped T=3`**, and **`NemoChonk-Nano-95B`** (`strata-nemochonk` from `strata-metal v0.3.00-metal.1+`) — restarts a running server automatically on the same port.
+- **NemoChonk-Nano-95B Options:** contextual submenu for `NemoChonk-Nano-95B` (`32K / 64K / 128K` context, `11.0 GB / 8.0 GB / Auto` SSD-streaming arena, opt-in lossless `--spec 6` suffix speculative decoding for copy/edit/JSON tasks, `Select GGUF…`, `Pack STRX Experts…`, and one-click `Download / Setup NemoChonk-Nano-95B…` for `UD-IQ2_XXS`). Automatically loads and persists `nc_profile.bin` alongside the model for fast cold starts.
 - **Strata-Metal Options (Metal 4 Boost & Vision `mmproj`):** built-in submenu for [`RiccardoTOTI/strata-metal`](https://github.com/RiccardoTOTI/strata-metal) to toggle **Metal 4 Boost** (`Zero-Cut`, `MFlashKV` hot-pool zero-cut, `simdgroup_matrix` HC & Dense GEMV, `2×1` Q6_K LM-head MMA, fused shared-expert SwiGLU, FP16 routed IQ MoE, dynamic `XPREP_MASK`, flat dispatch, and `MTLBinaryArchive` pipeline cache — 100% lossless, enabled by default), switch `T=1` expert arena between **`Resident Zero-Cut (12.7 GB · ~135+ tok/s)`** and **`Balanced (9.5 GB · ~12.5 GB RSS)`**, and enable **Elastic Vision (`mmproj-F16.gguf`)** on **`Metal GPU`** (`~0.45s/img`, automatic CPU fallback) or **`CPU`** (`0 Metal VRAM`) — both load on demand and auto-unload after 120s idle (`0 GB` idle RAM), with a built-in one-click **`Install / Download Vision (mmproj)`** installer.
 - **Live JSON Metrics:** parses **Strata-Metal JSON `/metrics`** for live prompt/generation throughput and KV context usage (preserving the last non-zero avg tok/s between turns).
 - **Port & Lifecycle:** configurable port (default `8080`), clean process-tree shutdown (`SIGTERM` to child `strata` Metal binary), crash auto-restart with backoff, **Open Server Log**, **Install / Update Strata-Metal…**, **Check for Engine Updates**, **Open Models Folder**, and **Start at Login**.
@@ -144,6 +146,15 @@ On a **24 GB Apple Silicon Mac**, macOS caps default Metal wired memory at ~75% 
           "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
           "contextWindow": 524288,
           "maxTokens": 32768
+        },
+        {
+          "id": "NemoChonk-Nano-95B-Metal",
+          "name": "NemoChonk-Nano-95B-A7B (Strata-Metal SSD Stream · 128K)",
+          "reasoning": true,
+          "input": ["text"],
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+          "contextWindow": 131072,
+          "maxTokens": 32768
         }
       ]
     }
@@ -159,6 +170,9 @@ pi --no-extensions --no-mcp --no-skills --model qwenspark/Qwen4-35B-A3B-GSQ-RCO-
 
 # With Strata-Metal Looped T=3
 pi --no-extensions --no-mcp --no-skills --model qwenspark/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-Looped-T3:high
+
+# With NemoChonk-Nano-95B (128K)
+pi --no-extensions --no-mcp --no-skills --model qwenspark/NemoChonk-Nano-95B-Metal
 ```
 
 ### Tuned Auto-Compaction (`~/.pi/agent/settings.json`)
