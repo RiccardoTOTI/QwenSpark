@@ -6,7 +6,7 @@ cask "qwenspark" do
 
   url "https://github.com/RiccardoTOTI/QwenSpark/releases/download/v#{version}/QwenSpark-#{version}-#{arch}.zip"
   name "QwenSpark"
-  desc "macOS menu bar control center for Qwen4-35B-A3B & NemoChonk-Nano-95B on Apple Silicon via Strata-Metal"
+  desc "macOS menu bar control center for Qwen4-35B-A3B, NemoChonk-Nano-95B & Muse-Glimmer-1.5-30B via Strata-Metal"
   homepage "https://github.com/RiccardoTOTI/QwenSpark"
 
   depends_on arch: :arm64
@@ -18,6 +18,7 @@ cask "qwenspark" do
     "~/Library/Preferences/com.riccardototi.qwenspark.plist",
     "/tmp/qwenspark-strata-server.log",
     "/tmp/qwenspark-nemochonk-server.log",
+    "/tmp/qwenspark-muse-server.log",
     "/tmp/qwenspark-strata-config-t1.json",
     "/tmp/qwenspark-strata-config-t3.json",
   ]

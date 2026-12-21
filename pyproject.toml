@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qwenspark"
-version = "3.0.0"
-description = "QwenSpark — Apple Silicon Qwen4-35B-A3B & NemoChonk-Nano-95B menu bar control center for Strata-Metal and coding benchmarks"
+version = "3.1.0"
+description = "QwenSpark — Apple Silicon Qwen4-35B-A3B, NemoChonk-Nano-95B & Muse-Glimmer-1.5-30B menu bar control center for Strata-Metal"
 requires-python = ">=3.11"
 dependencies = []

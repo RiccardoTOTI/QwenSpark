@@ -311,12 +311,14 @@ enum EngineBackend: String, CaseIterable {
     case strataT1 = "strata-t1"
     case strataT3 = "strata-t3"
     case nemochonk = "nemochonk"
+    case museGlimmer = "muse-glimmer"
 
     var label: String {
         switch self {
         case .strataT1: return "Qwen4-35B \u{B7} Strata T=1 (135+ tok/s \u{B7} 512K \u{B7} Default)"
         case .strataT3: return "Qwen4-35B \u{B7} Strata Looped T=3 (92+ tok/s \u{B7} 7.5 GB \u{B7} 512K)"
         case .nemochonk: return "NemoChonk-Nano-95B (27 tok/s \u{B7} 128K \u{B7} SSD Stream)"
+        case .museGlimmer: return "Muse-Glimmer-1.5-30B (36.5 tok/s \u{B7} 128K \u{B7} DFlash-2)"
         }
     }
 
@@ -325,6 +327,7 @@ enum EngineBackend: String, CaseIterable {
         case .strataT1: return "Strata T1"
         case .strataT3: return "Strata T3"
         case .nemochonk: return "NemoChonk 95B"
+        case .museGlimmer: return "Muse 30B"
         }
     }
 
@@ -332,11 +335,16 @@ enum EngineBackend: String, CaseIterable {
         return self == .nemochonk
     }
 
+    var isMuseGlimmer: Bool {
+        return self == .museGlimmer
+    }
+
     var strataMode: String {
         switch self {
         case .strataT1: return "t1"
         case .strataT3: return "t3"
         case .nemochonk: return "nemochonk"
+        case .museGlimmer: return "muse-glimmer"
         }
     }
 }
@@ -389,6 +397,89 @@ enum NemoChonkArena: String, CaseIterable {
         case .fast11: return "11.0"
         case .low8: return "8.0"
         case .auto: return nil
+        }
+    }
+}
+
+enum MuseContext: Int, CaseIterable {
+    case ctx32k = 32768
+    case ctx64k = 65536
+    case ctx128k = 131072
+
+    var label: String {
+        switch self {
+        case .ctx32k: return "32K (32,768 tokens)"
+        case .ctx64k: return "64K (65,536 tokens)"
+        case .ctx128k: return "128K (131,072 tokens \u{B7} Default)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .ctx32k: return "32K"
+        case .ctx64k: return "64K"
+        case .ctx128k: return "128K"
+        }
+    }
+}
+
+enum MuseKvType: String, CaseIterable {
+    case q41 = "q4_1"
+    case f16 = "f16"
+
+    var label: String {
+        switch self {
+        case .q41: return "Q4_1 Global KV (Compact \u{B7} 24 GB \u{B7} Default)"
+        case .f16: return "FP16 Global KV (Higher RAM)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .q41: return "KV Q4_1"
+        case .f16: return "KV FP16"
+        }
+    }
+}
+
+enum MuseSpecMode: Int, CaseIterable {
+    case spec7 = 7
+    case spec6 = 6
+    case off = 0
+
+    var label: String {
+        switch self {
+        case .spec7: return "DFlash-2 n_max=7 (36.5 tok/s \u{B7} Default)"
+        case .spec6: return "DFlash-2 n_max=6 (34.4 tok/s)"
+        case .off: return "Off (No Speculative Decoding)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .spec7: return "DFlash-7"
+        case .spec6: return "DFlash-6"
+        case .off: return "No Spec"
+        }
+    }
+
+    var specK: Int {
+        return rawValue
+    }
+}
+
+enum MuseReasoningEffort: String, CaseIterable {
+    case low = "low"
+    case medium = "medium"
+    case high = "high"
+    case xhigh = "xhigh"
+
+    var label: String {
+        switch self {
+        case .low: return "Low"
+        case .medium: return "Medium"
+        case .high: return "High"
+        case .xhigh: return "XHigh (Default)"
         }
     }
 }
@@ -468,10 +559,15 @@ private struct StrataReleaseInfo {
 final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     private let logPath = "/tmp/qwenspark-strata-server.log"
     private let nemoLogPath = "/tmp/qwenspark-nemochonk-server.log"
+    private let museLogPath = "/tmp/qwenspark-muse-server.log"
     private static let defaultPort = 8080
     private static let legacyIQ3XXSFilename = "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
     private static let nemoModelFilename = "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
     private static let nemoModelURL = "https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/main/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
+    private static let museModelFilename = "Muse-Glimmer-1.5-30B-UD-IQ3_M.gguf"
+    private static let museDraftFilename = "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+    private static let museModelURL = "https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/main/Muse-Glimmer-1.5-30B-UD-IQ3_M.gguf"
+    private static let museDraftURL = "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/resolve/main/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
 
     private let defaultsEngineKey = "QwenSpark.selectedEngine"
     private let defaultsStrataBoostKey = "QwenSpark.enableMetal4Boost"
@@ -481,6 +577,12 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private let defaultsNemoArenaKey = "QwenSpark.selectedNemoArena"
     private let defaultsNemoSpecKey = "QwenSpark.enableNemoSpec"
     private let defaultsNemoModelPathKey = "QwenSpark.customNemoModelPath"
+    private let defaultsMuseContextKey = "QwenSpark.selectedMuseContext"
+    private let defaultsMuseKvTypeKey = "QwenSpark.selectedMuseKvType"
+    private let defaultsMuseSpecKey = "QwenSpark.selectedMuseSpec"
+    private let defaultsMuseEffortKey = "QwenSpark.selectedMuseEffort"
+    private let defaultsMuseModelPathKey = "QwenSpark.customMuseModelPath"
+    private let defaultsMuseDraftPathKey = "QwenSpark.customMuseDraftPath"
     private let defaultsTokInBarKey = "QwenSpark.showAvgTokensInMenuBar"
     private let defaultsPortKey = "QwenSpark.port"
     private let defaultsLastNotifiedReleaseKey = "QwenSpark.lastNotifiedStrataRelease"
@@ -535,6 +637,14 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var nemoSelectModelItem: NSMenuItem!
     private var nemoPackExpertsItem: NSMenuItem!
     private var nemoInstallModelItem: NSMenuItem!
+    private var museOptionsItem: NSMenuItem!
+    private var museContextItems: [MuseContext: NSMenuItem] = [:]
+    private var museKvItems: [MuseKvType: NSMenuItem] = [:]
+    private var museSpecItems: [MuseSpecMode: NSMenuItem] = [:]
+    private var museEffortItems: [MuseReasoningEffort: NSMenuItem] = [:]
+    private var museSelectModelItem: NSMenuItem!
+    private var museSelectDraftItem: NSMenuItem!
+    private var museInstallModelItem: NSMenuItem!
     private var toolsMenuItem: NSMenuItem!
     private var installStrataMenuItem: NSMenuItem!
     private var checkUpdatesMenuItem: NSMenuItem!
@@ -550,6 +660,12 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var selectedNemoArena: NemoChonkArena = .fast11
     private var enableNemoSpec: Bool = false
     private var customNemoModelPath: String?
+    private var selectedMuseContext: MuseContext = .ctx128k
+    private var selectedMuseKvType: MuseKvType = .q41
+    private var selectedMuseSpec: MuseSpecMode = .spec7
+    private var selectedMuseEffort: MuseReasoningEffort = .xhigh
+    private var customMuseModelPath: String?
+    private var customMuseDraftPath: String?
     private var state: ServerState = .stopped
     private var healthCheckInFlight = false
     private var lastErrorMessage: String?
@@ -750,6 +866,134 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         return (dir as NSString).appendingPathComponent("nc_profile.bin")
     }
 
+    private func resolveMuseBinary(in dir: String) -> String? {
+        let fm = FileManager.default
+        let candidates = [
+            (dir as NSString).appendingPathComponent("bin/strata-muse"),
+            (dir as NSString).appendingPathComponent("build-q4-metal/strata-muse"),
+        ].filter { fm.isExecutableFile(atPath: $0) }
+        guard !candidates.isEmpty else { return nil }
+        if candidates.count == 1 { return candidates[0] }
+        return candidates.max { a, b in
+            let da = (try? fm.attributesOfItem(atPath: a)[.modificationDate] as? Date) ?? .distantPast
+            let db = (try? fm.attributesOfItem(atPath: b)[.modificationDate] as? Date) ?? .distantPast
+            return da < db
+        }
+    }
+
+    private func resolveMuseModelPath(in strataDir: String?) -> String? {
+        if let custom = customMuseModelPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            let expanded = (custom as NSString).expandingTildeInPath
+            if isNonEmptyFile(expanded) {
+                return expanded
+            }
+        }
+        if let envPath = ProcessInfo.processInfo.environment["STRATA_MUSE_MODEL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envPath.isEmpty {
+            let expanded = (envPath as NSString).expandingTildeInPath
+            if isNonEmptyFile(expanded) {
+                return expanded
+            }
+        }
+
+        let fm = FileManager.default
+        var scanRoots: [String] = []
+        if let dir = strataDir {
+            scanRoots.append((dir as NSString).appendingPathComponent("models"))
+        }
+        scanRoots.append((NSHomeDirectory() as NSString).appendingPathComponent(".local/share/local-llm/models"))
+
+        var found: [String] = []
+        for root in scanRoots {
+            guard let topEntries = try? fm.contentsOfDirectory(atPath: root) else { continue }
+            for entry in topEntries.sorted() {
+                let full = (root as NSString).appendingPathComponent(entry)
+                let lower = entry.lowercased()
+                if lower.hasSuffix(".gguf"), !lower.hasSuffix(".part"),
+                   lower.contains("muse"), !lower.contains("dflash"), isNonEmptyFile(full) {
+                    found.append(full)
+                    continue
+                }
+                var isDir: ObjCBool = false
+                if lower.contains("muse"), fm.fileExists(atPath: full, isDirectory: &isDir), isDir.boolValue,
+                   let subEntries = try? fm.contentsOfDirectory(atPath: full) {
+                    for sub in subEntries.sorted() {
+                        let subLower = sub.lowercased()
+                        if subLower.hasSuffix(".gguf"), !subLower.hasSuffix(".part"),
+                           subLower.contains("muse"), !subLower.contains("dflash") {
+                            let subFull = (full as NSString).appendingPathComponent(sub)
+                            if isNonEmptyFile(subFull) {
+                                found.append(subFull)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let preferred = found.first(where: { $0.lowercased().contains("ud-iq3_m") }) {
+            return preferred
+        }
+        if let fallback = found.first(where: { $0.lowercased().contains("iq3_m") }) {
+            return fallback
+        }
+        return found.first
+    }
+
+    private func resolveMuseDraftPath(in strataDir: String?, modelPath: String?) -> String? {
+        if let custom = customMuseDraftPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            let expanded = (custom as NSString).expandingTildeInPath
+            if isNonEmptyFile(expanded) {
+                return expanded
+            }
+        }
+        if let envPath = ProcessInfo.processInfo.environment["STRATA_MUSE_DRAFT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envPath.isEmpty {
+            let expanded = (envPath as NSString).expandingTildeInPath
+            if isNonEmptyFile(expanded) {
+                return expanded
+            }
+        }
+
+        let fm = FileManager.default
+        var scanRoots: [String] = []
+        if let mp = modelPath {
+            scanRoots.append((mp as NSString).deletingLastPathComponent)
+        }
+        if let dir = strataDir {
+            scanRoots.append((dir as NSString).appendingPathComponent("models"))
+        }
+        scanRoots.append((NSHomeDirectory() as NSString).appendingPathComponent(".local/share/local-llm/models"))
+
+        for root in scanRoots {
+            guard let topEntries = try? fm.contentsOfDirectory(atPath: root) else { continue }
+            for entry in topEntries.sorted() {
+                let full = (root as NSString).appendingPathComponent(entry)
+                let lower = entry.lowercased()
+                if lower.hasSuffix(".gguf"), !lower.hasSuffix(".part"),
+                   lower.contains("dflash"), lower.contains("muse"), isNonEmptyFile(full) {
+                    return full
+                }
+                var isDir: ObjCBool = false
+                if lower.contains("muse"), fm.fileExists(atPath: full, isDirectory: &isDir), isDir.boolValue,
+                   let subEntries = try? fm.contentsOfDirectory(atPath: full) {
+                    for sub in subEntries.sorted() {
+                        let subLower = sub.lowercased()
+                        if subLower.hasSuffix(".gguf"), !subLower.hasSuffix(".part"),
+                           subLower.contains("dflash"), subLower.contains("muse") {
+                            let subFull = (full as NSString).appendingPathComponent(sub)
+                            if isNonEmptyFile(subFull) {
+                                return subFull
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
     private func resolveStrataDir() -> String? {
         var candidates: [String] = []
         if let custom = ProcessInfo.processInfo.environment["STRATA_METAL_DIR"], !custom.isEmpty {
@@ -766,7 +1010,8 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             let py = (dir as NSString).appendingPathComponent(".venv/bin/python")
             let hasStrata = resolveStrataBinary(in: dir) != nil && fm.isExecutableFile(atPath: py)
             let hasNemo = resolveNemoChonkBinary(in: dir) != nil
-            if hasStrata || hasNemo {
+            let hasMuse = resolveMuseBinary(in: dir) != nil
+            if hasStrata || hasNemo || hasMuse {
                 return dir
             }
         }
@@ -780,6 +1025,9 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private func activeLogPath() -> String {
         if selectedEngine.isNemoChonk {
             return nemoLogPath
+        }
+        if selectedEngine.isMuseGlimmer {
+            return museLogPath
         }
         if let dir = resolveStrataDir() {
             let mode = selectedEngine.strataMode
@@ -938,7 +1186,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             return
         }
         let fm = FileManager.default
-        if let bin = resolveStrataBinary(in: dir),
+        if let bin = resolveStrataBinary(in: dir) ?? resolveNemoChonkBinary(in: dir) ?? resolveMuseBinary(in: dir),
            let attrs = try? fm.attributesOfItem(atPath: bin),
            let mdate = attrs[.modificationDate] as? Date {
             installedStrataBinaryDate = mdate
@@ -1297,6 +1545,32 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             enableNemoSpec = false
         }
         customNemoModelPath = defaults.string(forKey: defaultsNemoModelPathKey)
+        let rawMuseCtx = defaults.integer(forKey: defaultsMuseContextKey)
+        if let parsedMuseCtx = MuseContext(rawValue: rawMuseCtx) {
+            selectedMuseContext = parsedMuseCtx
+        } else {
+            selectedMuseContext = .ctx128k
+        }
+        if let rawMuseKv = defaults.string(forKey: defaultsMuseKvTypeKey),
+           let parsedMuseKv = MuseKvType(rawValue: rawMuseKv) {
+            selectedMuseKvType = parsedMuseKv
+        } else {
+            selectedMuseKvType = .q41
+        }
+        if defaults.object(forKey: defaultsMuseSpecKey) != nil,
+           let parsedMuseSpec = MuseSpecMode(rawValue: defaults.integer(forKey: defaultsMuseSpecKey)) {
+            selectedMuseSpec = parsedMuseSpec
+        } else {
+            selectedMuseSpec = .spec7
+        }
+        if let rawMuseEffort = defaults.string(forKey: defaultsMuseEffortKey),
+           let parsedMuseEffort = MuseReasoningEffort(rawValue: rawMuseEffort) {
+            selectedMuseEffort = parsedMuseEffort
+        } else {
+            selectedMuseEffort = .xhigh
+        }
+        customMuseModelPath = defaults.string(forKey: defaultsMuseModelPathKey)
+        customMuseDraftPath = defaults.string(forKey: defaultsMuseDraftPathKey)
         if defaults.object(forKey: defaultsTokInBarKey) != nil {
             showAvgTokensInMenuBar = defaults.bool(forKey: defaultsTokInBarKey)
         }
@@ -1319,6 +1593,20 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             defaults.set(path, forKey: defaultsNemoModelPathKey)
         } else {
             defaults.removeObject(forKey: defaultsNemoModelPathKey)
+        }
+        defaults.set(selectedMuseContext.rawValue, forKey: defaultsMuseContextKey)
+        defaults.set(selectedMuseKvType.rawValue, forKey: defaultsMuseKvTypeKey)
+        defaults.set(selectedMuseSpec.rawValue, forKey: defaultsMuseSpecKey)
+        defaults.set(selectedMuseEffort.rawValue, forKey: defaultsMuseEffortKey)
+        if let path = customMuseModelPath, !path.isEmpty {
+            defaults.set(path, forKey: defaultsMuseModelPathKey)
+        } else {
+            defaults.removeObject(forKey: defaultsMuseModelPathKey)
+        }
+        if let path = customMuseDraftPath, !path.isEmpty {
+            defaults.set(path, forKey: defaultsMuseDraftPathKey)
+        } else {
+            defaults.removeObject(forKey: defaultsMuseDraftPathKey)
         }
         defaults.set(showAvgTokensInMenuBar, forKey: defaultsTokInBarKey)
         defaults.set(port, forKey: defaultsPortKey)
@@ -1524,6 +1812,104 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         nemoOptionsItem.submenu = nemoSubmenu
         menu.addItem(nemoOptionsItem)
 
+        // Contextual Muse-Glimmer-1.5-30B options submenu
+        let museSubmenu = NSMenu()
+        let museCtxHeader = NSMenuItem(title: "Context Window", action: nil, keyEquivalent: "")
+        museCtxHeader.isEnabled = false
+        museSubmenu.addItem(museCtxHeader)
+        for ctx in MuseContext.allCases {
+            let item = NSMenuItem(
+                title: ctx.label,
+                action: #selector(selectMuseContextItem(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = ctx.rawValue
+            museSubmenu.addItem(item)
+            museContextItems[ctx] = item
+        }
+
+        museSubmenu.addItem(.separator())
+        let museKvHeader = NSMenuItem(title: "Global KV Cache", action: nil, keyEquivalent: "")
+        museKvHeader.isEnabled = false
+        museSubmenu.addItem(museKvHeader)
+        for kv in MuseKvType.allCases {
+            let item = NSMenuItem(
+                title: kv.label,
+                action: #selector(selectMuseKvItem(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = kv.rawValue
+            museSubmenu.addItem(item)
+            museKvItems[kv] = item
+        }
+
+        museSubmenu.addItem(.separator())
+        let museSpecHeader = NSMenuItem(title: "DFlash-2 Speculative Decoding", action: nil, keyEquivalent: "")
+        museSpecHeader.isEnabled = false
+        museSubmenu.addItem(museSpecHeader)
+        for spec in MuseSpecMode.allCases {
+            let item = NSMenuItem(
+                title: spec.label,
+                action: #selector(selectMuseSpecItem(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = spec.rawValue
+            museSubmenu.addItem(item)
+            museSpecItems[spec] = item
+        }
+
+        museSubmenu.addItem(.separator())
+        let museEffortHeader = NSMenuItem(title: "Default Reasoning Effort", action: nil, keyEquivalent: "")
+        museEffortHeader.isEnabled = false
+        museSubmenu.addItem(museEffortHeader)
+        for effort in MuseReasoningEffort.allCases {
+            let item = NSMenuItem(
+                title: effort.label,
+                action: #selector(selectMuseEffortItem(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = effort.rawValue
+            museSubmenu.addItem(item)
+            museEffortItems[effort] = item
+        }
+
+        museSubmenu.addItem(.separator())
+        museSelectModelItem = NSMenuItem(
+            title: "Select Muse-Glimmer GGUF Model\u{2026}",
+            action: #selector(selectMuseModel),
+            keyEquivalent: ""
+        )
+        museSelectModelItem.target = self
+        museSelectModelItem.image = sfIcon("folder")
+        museSubmenu.addItem(museSelectModelItem)
+
+        museSelectDraftItem = NSMenuItem(
+            title: "Select DFlash-2 Draft GGUF\u{2026}",
+            action: #selector(selectMuseDraft),
+            keyEquivalent: ""
+        )
+        museSelectDraftItem.target = self
+        museSelectDraftItem.image = sfIcon("doc")
+        museSubmenu.addItem(museSelectDraftItem)
+
+        museInstallModelItem = NSMenuItem(
+            title: "Download / Setup Muse-Glimmer-1.5-30B\u{2026}",
+            action: #selector(installMuseModel),
+            keyEquivalent: ""
+        )
+        museInstallModelItem.target = self
+        museInstallModelItem.image = sfIcon("arrow.down.circle")
+        museSubmenu.addItem(museInstallModelItem)
+
+        museOptionsItem = NSMenuItem(title: "Muse-Glimmer Options", action: nil, keyEquivalent: "")
+        museOptionsItem.image = sfIcon("slider.horizontal.3")
+        museOptionsItem.submenu = museSubmenu
+        menu.addItem(museOptionsItem)
+
         menu.addItem(.separator())
 
         // 3. Telemetry & Memory Chart
@@ -1659,6 +2045,10 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             let specSuffix = enableNemoSpec ? " \u{B7} Spec" : ""
             return "NemoChonk 95B (\(selectedNemoContext.shortLabel)\(specSuffix))"
         }
+        if selectedEngine.isMuseGlimmer {
+            let specSuffix = selectedMuseSpec.specK > 0 ? " \u{B7} DFlash-\(selectedMuseSpec.specK)" : ""
+            return "Muse 30B (\(selectedMuseContext.shortLabel)\(specSuffix))"
+        }
         let visionSuffix = selectedStrataVision.isEnabled ? " \u{B7} Vision" : ""
         return "\(selectedEngine.shortLabel) (512K\(visionSuffix))"
     }
@@ -1690,8 +2080,10 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
 
         let strataDir = resolveStrataDir()
         let isNemo = selectedEngine.isNemoChonk
-        strataOptionsItem.isHidden = isNemo
+        let isMuse = selectedEngine.isMuseGlimmer
+        strataOptionsItem.isHidden = isNemo || isMuse
         nemoOptionsItem.isHidden = !isNemo
+        museOptionsItem.isHidden = !isMuse
 
         if isNemo {
             let versionNote = installedStrataTag.map { " \u{B7} \($0)" } ?? ""
@@ -1709,6 +2101,25 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                 }
             } else {
                 detailMenuItem.title = "strata-nemochonk missing (Tools & Setup \u{2192} Update Strata-Metal\u{2026})"
+            }
+        } else if isMuse {
+            let versionNote = installedStrataTag.map { " \u{B7} \($0)" } ?? ""
+            if let dir = strataDir, resolveMuseBinary(in: dir) != nil {
+                if let modelPath = resolveMuseModelPath(in: dir) {
+                    let specNote: String
+                    if selectedMuseSpec.specK > 0 {
+                        specNote = (resolveMuseDraftPath(in: dir, modelPath: modelPath) != nil)
+                            ? selectedMuseSpec.shortLabel
+                            : "DFlash (draft missing)"
+                    } else {
+                        specNote = selectedMuseSpec.shortLabel
+                    }
+                    detailMenuItem.title = "strata-muse\(versionNote) \u{B7} \(selectedMuseKvType.shortLabel) \u{B7} \(specNote) \u{B7} \(selectedMuseContext.shortLabel)"
+                } else {
+                    detailMenuItem.title = "Muse-Glimmer GGUF not found (Muse-Glimmer Options \u{2192} Download or Select GGUF\u{2026})"
+                }
+            } else {
+                detailMenuItem.title = "strata-muse missing (Tools & Setup \u{2192} Update Strata-Metal\u{2026})"
             }
         } else if let dir = strataDir,
                   FileManager.default.fileExists(atPath: strataConfigPath(in: dir, mode: selectedEngine.strataMode)) {
@@ -1788,6 +2199,18 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         nemoSpecMenuItem.state = enableNemoSpec ? .on : .off
         nemoPackExpertsItem.isEnabled = (strataDir.flatMap { resolveNemoChonkBinary(in: $0) } != nil) &&
                                         (resolveNemoChonkModelPath(in: strataDir) != nil)
+        for (ctx, item) in museContextItems {
+            item.state = (selectedMuseContext == ctx) ? .on : .off
+        }
+        for (kv, item) in museKvItems {
+            item.state = (selectedMuseKvType == kv) ? .on : .off
+        }
+        for (spec, item) in museSpecItems {
+            item.state = (selectedMuseSpec == spec) ? .on : .off
+        }
+        for (effort, item) in museEffortItems {
+            item.state = (selectedMuseEffort == effort) ? .on : .off
+        }
         if let dir = strataDir, strataVisionMissingAssets(in: dir).isEmpty {
             strataVisionSetupItem.title = "Vision Ready (Reinstall / Update mmproj\u{2026})"
             strataVisionSetupItem.image = sfIcon("eye.fill")
@@ -1913,7 +2336,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     /// Base status title without the memory suffix.
     private func baseStateTitle() -> String {
         let activeName = selectedEngine.shortLabel
-        let idleName = selectedEngine.isNemoChonk ? "NemoChonk" : "Qwen4"
+        let idleName = selectedEngine.isNemoChonk ? "NemoChonk" : (selectedEngine.isMuseGlimmer ? "Muse 30B" : "Qwen4")
         switch state {
         case .stopped: return "\u{25CB} \(idleName)"
         case .starting: return "\u{25D0} \(activeName)"
@@ -2014,6 +2437,28 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return m
         }
+        // Flat JSON metrics emitted by strata-muse.
+        if root["prefill_ms"] != nil || root["verify_ms"] != nil {
+            let pMs = jsonDouble(root["prefill_ms"]) ?? 0.0
+            let pTok = jsonDouble(root["prefill_tokens"]) ?? 0.0
+            let verifyMs = jsonDouble(root["verify_ms"]) ?? 0.0
+            let verifySteps = jsonDouble(root["verify_steps"]) ?? 0.0
+            let injectMs = jsonDouble(root["dflash_inject_ms"]) ?? 0.0
+            let draftMs = jsonDouble(root["dflash_draft_ms"]) ?? 0.0
+            let specRounds = jsonDouble(root["spec_rounds"]) ?? 0.0
+            let specAccepted = jsonDouble(root["spec_accepted"]) ?? 0.0
+
+            m.promptTokensPerSecond = (pTok > 0 && pMs > 0) ? (pTok / (pMs / 1000.0)) : 0.0
+            let totalDecMs = verifyMs + injectMs + draftMs
+            let genTokens = (specRounds > 0) ? (specAccepted + specRounds) : verifySteps
+            m.predictedTokensPerSecond = (genTokens > 0 && totalDecMs > 0) ? (genTokens / (totalDecMs / 1000.0)) : 0.0
+            if let used = jsonInt(root["prefill_tokens"]), used > 0 {
+                m.kvUsedTokens = used
+            } else {
+                m.kvUsedTokens = 0
+            }
+            return m
+        }
         if let engine = root["engine"] as? [String: Any],
            let maxCtx = jsonInt(engine["max_context"]) {
             m.kvMaxTokens = maxCtx
@@ -2087,7 +2532,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
 
         var ctx = "\u{2014}"
         if let used = metrics.kvUsedTokens {
-            let fallbackTotal = selectedEngine.isNemoChonk ? selectedNemoContext.rawValue : 524288
+            let fallbackTotal = selectedEngine.isNemoChonk ? selectedNemoContext.rawValue : (selectedEngine.isMuseGlimmer ? selectedMuseContext.rawValue : 524288)
             let total = metrics.kvMaxTokens ?? fallbackTotal
             let ratio = Double(used) / Double(max(total, 1))
             let warn = ratio >= 0.9 ? " \u{26A0}\u{FE0F}" : ""
@@ -2208,6 +2653,80 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         customNemoModelPath = url.path
+        lastErrorMessage = nil
+        savePreferences()
+        restartIfManaged()
+    }
+
+    @objc private func selectMuseContextItem(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? Int,
+              let ctx = MuseContext(rawValue: raw),
+              selectedMuseContext != ctx else { return }
+        selectedMuseContext = ctx
+        lastErrorMessage = nil
+        savePreferences()
+        restartIfManaged()
+    }
+
+    @objc private func selectMuseKvItem(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let kv = MuseKvType(rawValue: raw),
+              selectedMuseKvType != kv else { return }
+        selectedMuseKvType = kv
+        lastErrorMessage = nil
+        savePreferences()
+        restartIfManaged()
+    }
+
+    @objc private func selectMuseSpecItem(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? Int,
+              let spec = MuseSpecMode(rawValue: raw),
+              selectedMuseSpec != spec else { return }
+        selectedMuseSpec = spec
+        lastErrorMessage = nil
+        savePreferences()
+        restartIfManaged()
+    }
+
+    @objc private func selectMuseEffortItem(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let effort = MuseReasoningEffort(rawValue: raw),
+              selectedMuseEffort != effort else { return }
+        selectedMuseEffort = effort
+        lastErrorMessage = nil
+        savePreferences()
+        restartIfManaged()
+    }
+
+    @objc private func selectMuseModel() {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.title = "Select Muse-Glimmer GGUF Model"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        if let ggufType = UTType(filenameExtension: "gguf") {
+            panel.allowedContentTypes = [ggufType]
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        customMuseModelPath = url.path
+        lastErrorMessage = nil
+        savePreferences()
+        restartIfManaged()
+    }
+
+    @objc private func selectMuseDraft() {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.title = "Select DFlash-2 Draft GGUF"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        if let ggufType = UTType(filenameExtension: "gguf") {
+            panel.allowedContentTypes = [ggufType]
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        customMuseDraftPath = url.path
         lastErrorMessage = nil
         savePreferences()
         restartIfManaged()
@@ -2451,6 +2970,121 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                 if !isAutoRestart {
                     presentStartErrorAlert(
                         title: "Failed to Start strata-nemochonk",
+                        message: error.localizedDescription,
+                        offerOpenLog: true
+                    )
+                }
+            }
+            return
+        }
+
+        if selectedEngine.isMuseGlimmer {
+            guard let strataDir = resolveStrataDir(),
+                  let museBin = resolveMuseBinary(in: strataDir) else {
+                lastErrorMessage = "strata-muse missing. Update Strata-Metal (v0.3.10-metal.1+) via Tools & Setup."
+                writeLogMessage("[\(Date())] \(lastErrorMessage!)")
+                state = .stopped
+                updateUI()
+                if !isAutoRestart {
+                    presentStartErrorAlert(
+                        title: "strata-muse Not Found",
+                        message: "The standalone Muse-Glimmer-1.5-30B binary (strata-muse) was not found.\n\nRun Tools & Setup \u{2192} Install / Update Strata-Metal\u{2026} to install v0.3.10-metal.1 or newer.",
+                        offerInstall: true
+                    )
+                }
+                return
+            }
+            guard let modelPath = resolveMuseModelPath(in: strataDir) else {
+                lastErrorMessage = "Muse-Glimmer GGUF not found. Open Muse-Glimmer Options \u{2192} Download or Select GGUF\u{2026}"
+                writeLogMessage("[\(Date())] \(lastErrorMessage!)")
+                state = .stopped
+                updateUI()
+                if !isAutoRestart {
+                    NSApp.activate(ignoringOtherApps: true)
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "Muse-Glimmer GGUF Model Not Found"
+                    alert.informativeText = "Download Muse-Glimmer-1.5-30B (UD-IQ3_M ~12 GB + DFlash-2 draft ~1.8 GB) or select an existing GGUF file."
+                    alert.addButton(withTitle: "Download / Setup\u{2026}")
+                    alert.addButton(withTitle: "Select GGUF\u{2026}")
+                    alert.addButton(withTitle: "Cancel")
+                    let resp = alert.runModal()
+                    if resp == .alertFirstButtonReturn {
+                        installMuseModel()
+                    } else if resp == .alertSecondButtonReturn {
+                        selectMuseModel()
+                    }
+                }
+                return
+            }
+
+            var museArgs = [
+                "--model", modelPath,
+                "--context", String(selectedMuseContext.rawValue),
+                "--kv-type", selectedMuseKvType.rawValue,
+                "--reasoning-effort", selectedMuseEffort.rawValue,
+                "--host", "127.0.0.1",
+                "--port", String(port),
+            ]
+            if selectedMuseSpec.specK > 0 {
+                if let draftPath = resolveMuseDraftPath(in: strataDir, modelPath: modelPath) {
+                    museArgs.append(contentsOf: ["--draft", draftPath, "--spec", String(selectedMuseSpec.specK)])
+                } else {
+                    museArgs.append(contentsOf: ["--spec", "0"])
+                    writeLogMessage("[\(Date())] DFlash-2 draft GGUF not found; starting strata-muse with --spec 0.")
+                }
+            } else {
+                museArgs.append(contentsOf: ["--spec", "0"])
+            }
+
+            FileManager.default.createFile(atPath: museLogPath, contents: nil, attributes: nil)
+            logFileHandle = FileHandle(forWritingAtPath: museLogPath)
+
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: museBin)
+            proc.arguments = museArgs
+            proc.environment = env
+            proc.currentDirectoryURL = URL(fileURLWithPath: strataDir, isDirectory: true)
+            if let fh = logFileHandle {
+                proc.standardOutput = fh
+                proc.standardError = fh
+            }
+
+            lastLaunchDate = Date()
+            autoRestartEnabled = true
+            if !isAutoRestart {
+                autoRestartAttempts = 0
+            }
+
+            proc.terminationHandler = { [weak self] p in
+                let status = p.terminationStatus
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.serverProcess = nil
+                    if let fh = self.logFileHandle {
+                        self.logFileHandle = nil
+                        fh.closeFile()
+                    }
+                    if self.state == .starting || self.state == .runningManaged {
+                        self.handleUnexpectedExit(exitStatus: status)
+                    }
+                }
+            }
+
+            do {
+                try proc.run()
+                serverProcess = proc
+                lastErrorMessage = nil
+                state = .starting
+                updateUI()
+            } catch {
+                lastErrorMessage = "Start failed: \(error.localizedDescription)"
+                writeLogMessage("[\(Date())] \(lastErrorMessage!)")
+                state = .stopped
+                updateUI()
+                if !isAutoRestart {
+                    presentStartErrorAlert(
+                        title: "Failed to Start strata-muse",
                         message: error.localizedDescription,
                         offerOpenLog: true
                     )
@@ -2717,20 +3351,12 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         if strataUpdateAvailable, let latest = latestStrataRelease {
             alert.messageText = "Update Strata-Metal to \(latest.tag)"
             let installedLine = installedStrataTag.map { "Installed: \($0)  \u{2192}  Latest: \(latest.tag)\n\n" } ?? "Latest release: \(latest.tag)\n\n"
-            alert.informativeText = "\(installedLine)Updates \(repoSlug) (\(branch)) into:\n\(targetDir)\n\nDownloads the prebuilt macOS arm64 Metal 4 binary from GitHub Releases (falls back to source build if unavailable) and preserves all existing model weights and configs."
+            alert.informativeText = "\(installedLine)Updates \(repoSlug) (\(branch)) engine binaries (strata, strata-nemochonk, strata-muse, strata-vision) into:\n\(targetDir)\n\nThen asks interactively in Terminal which model(s) to download (or skip to keep engine binaries only). Existing model weights and configs are preserved."
         } else {
             alert.messageText = "Install / Update Strata-Metal"
             let versionLine = latestStrataRelease.map { "Latest release: \($0.tag)\(installedStrataTag.map { " (installed: \($0))" } ?? "")\n\n" } ?? ""
-            alert.informativeText = "\(versionLine)Installs or updates \(repoSlug) (\(branch) — Metal 4 fork with Zero-Cut, simdgroup_matrix HC/Dense, FP16 IQ MoE, SwiGLU fusion, flat dispatch, and pipeline cache) into:\n\(targetDir)\n\nDownloads the latest prebuilt macOS arm64 Metal 4 binary from GitHub Releases (falls back to source build if unavailable), downloads PLE-Q4 + DFlash 2 + Looped v4, and preserves any existing models/ or Qwen4 IQ3_XXS GGUF."
+            alert.informativeText = "\(versionLine)Installs or updates \(repoSlug) (\(branch)) engine binaries (strata, strata-nemochonk, strata-muse, strata-vision) into:\n\(targetDir)\n\nThen asks interactively in Terminal which model(s) to download:\n  \u{2022} Qwen4-35B-A3B (~16 GB)\n  \u{2022} Qwen4 Vision mmproj (~858 MB)\n  \u{2022} NemoChonk-Nano-95B + STRX (~47 GB)\n  \u{2022} Muse-Glimmer-1.5-30B + DFlash-2 (~14 GB)\n  \u{2022} Or engine binaries only (skip downloads)"
         }
-        let visionCheckbox = NSButton(
-            checkboxWithTitle: "Include Vision mmproj-F16.gguf (~858 MB, elastic sidecar)",
-            target: nil,
-            action: nil
-        )
-        visionCheckbox.state = selectedStrataVision.isEnabled ? .on : .off
-        visionCheckbox.frame = NSRect(x: 0, y: 0, width: 380, height: 22)
-        alert.accessoryView = visionCheckbox
         alert.addButton(withTitle: strataUpdateAvailable ? "Update in Terminal" : "Run Setup in Terminal")
         if latestStrataRelease != nil {
             alert.addButton(withTitle: "Release Notes")
@@ -2745,16 +3371,21 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         }
         guard response == .alertFirstButtonReturn else { return }
 
-        let includeVision = (visionCheckbox.state == .on)
         let existingGguf = (qwen4ModelsDir as NSString).appendingPathComponent(Self.legacyIQ3XXSFilename)
         let existingMmproj = findMmprojGguf(in: qwen4ModelsDir) ?? ""
         let escapedTarget = targetDir.replacingOccurrences(of: "'", with: "'\\''")
         let escapedGguf = existingGguf.replacingOccurrences(of: "'", with: "'\\''")
         let escapedMmproj = existingMmproj.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedMmprojURL = strataMmprojURL.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedNemoURL = Self.nemoModelURL.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedNemoFile = Self.nemoModelFilename.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedMuseURL = Self.museModelURL.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedMuseFile = Self.museModelFilename.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedMuseDraftURL = Self.museDraftURL.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedMuseDraftFile = Self.museDraftFilename.replacingOccurrences(of: "'", with: "'\\''")
         let escapedRepo = repoSlug.replacingOccurrences(of: "'", with: "'\\''")
         let escapedBranch = branch.replacingOccurrences(of: "'", with: "'\\''")
         let commandPath = "/tmp/qwenspark-install-strata.command"
-        let includeVisionFlag = includeVision ? "1" : "0"
         let scriptContent = """
         #!/usr/bin/env bash
         set -euo pipefail
@@ -2763,8 +3394,17 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         REPO_SLUG='\(escapedRepo)'
         REPO_URL="https://github.com/${REPO_SLUG}.git"
         BRANCH='\(escapedBranch)'
-        INCLUDE_VISION='\(includeVisionFlag)'
+        EXISTING_GGUF='\(escapedGguf)'
+        EXISTING_MMPROJ='\(escapedMmproj)'
+        MMPROJ_URL='\(escapedMmprojURL)'
+        NEMO_FILE_NAME='\(escapedNemoFile)'
+        NEMO_URL='\(escapedNemoURL)'
+        MUSE_FILE_NAME='\(escapedMuseFile)'
+        MUSE_URL='\(escapedMuseURL)'
+        MUSE_DRAFT_NAME='\(escapedMuseDraftFile)'
+        MUSE_DRAFT_URL='\(escapedMuseDraftURL)'
 
+        echo "=== Step 1: Installing / Updating Strata-Metal Engine Binaries ==="
         if [[ ! -d "$TARGET/.git" ]]; then
           mkdir -p "$(dirname "$TARGET")"
           git clone --depth 1 -b "$BRANCH" "$REPO_URL" "$TARGET"
@@ -2777,16 +3417,6 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
           git -C "$TARGET" branch --set-upstream-to="origin/$BRANCH" "$BRANCH" >/dev/null 2>&1 || true
         fi
         cd "$TARGET"
-
-        EXTRA_ARGS=()
-        if [[ "$INCLUDE_VISION" -eq 0 ]]; then
-          EXTRA_ARGS+=(--no-vision)
-        elif [[ -n '\(escapedMmproj)' && -f '\(escapedMmproj)' ]]; then
-          EXTRA_ARGS+=(--existing-mmproj '\(escapedMmproj)')
-        fi
-        if [[ -f '\(escapedGguf)' ]]; then
-          EXTRA_ARGS+=(--existing-gguf '\(escapedGguf)')
-        fi
 
         PREBUILT_OK=0
         RELEASE_TAG="${STRATA_METAL_RELEASE:-}"
@@ -2812,38 +3442,230 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                   cp -R "$TMP_DL/${PKG_NAME}/bin" "$TARGET/bin"
                   chmod +x "$TARGET/bin/strata"
                   [[ -f "$TARGET/bin/strata-nemochonk" ]] && chmod +x "$TARGET/bin/strata-nemochonk"
+                  [[ -f "$TARGET/bin/strata-muse" ]] && chmod +x "$TARGET/bin/strata-muse"
                   [[ -f "$TARGET/bin/strata-vision" ]] && chmod +x "$TARGET/bin/strata-vision"
                   xattr -dr com.apple.quarantine "$TARGET/bin" 2>/dev/null || true
                   PREBUILT_OK=1
                   printf '%s\\n' "$RELEASE_TAG" > "$TARGET/bin/.strata-release"
-                  echo "Installed prebuilt Metal 4 binary (${RELEASE_TAG}) to $TARGET/bin/strata"
+                  echo "Installed prebuilt Metal 4 binaries (${RELEASE_TAG}) to $TARGET/bin/"
                 fi
               fi
             fi
           fi
         fi
-        if [[ "$PREBUILT_OK" -eq 0 ]]; then
-          echo "Prebuilt release unavailable; falling back to local source build..."
-        fi
 
-        if [[ "$PREBUILT_OK" -eq 1 ]]; then
-          if [[ "$INCLUDE_VISION" -eq 1 && -x "$TARGET/bin/strata-vision" ]]; then
-            BUILD_DIR="$TARGET/bin" VISION_BIN="$TARGET/bin/strata-vision" ./presets/qwen4-gsq-iq3xxs-metal/setup.sh --skip-build --skip-vision-build "${EXTRA_ARGS[@]}"
-          elif [[ "$INCLUDE_VISION" -eq 1 ]]; then
-            BUILD_DIR="$TARGET/bin" ./presets/qwen4-gsq-iq3xxs-metal/setup.sh --skip-build "${EXTRA_ARGS[@]}"
-          else
-            BUILD_DIR="$TARGET/bin" ./presets/qwen4-gsq-iq3xxs-metal/setup.sh --skip-build --skip-vision-build "${EXTRA_ARGS[@]}"
+        if [[ "$PREBUILT_OK" -eq 0 ]]; then
+          echo "Prebuilt release unavailable; building strata, strata-nemochonk, strata-muse from source..."
+          METAL_CPP_ROOT="$TARGET/metal-cpp-dl"
+          METAL_CPP_DIR="$METAL_CPP_ROOT/metal-cpp"
+          if [[ ! -f "$METAL_CPP_DIR/Metal/Metal.hpp" ]]; then
+            mkdir -p "$METAL_CPP_ROOT"
+            ZIP_PATH="$METAL_CPP_ROOT/metal-cpp_26.zip"
+            curl -fL --retry 3 -o "$ZIP_PATH" "https://developer.apple.com/metal/cpp/files/metal-cpp_26.zip"
+            GOT_SHA="$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')"
+            if [[ "$GOT_SHA" != "4df3c078b9aadcb516212e9cb03004cbc5ce9a3e9c068fa3144d021db585a3a4" ]]; then
+              echo "ERROR: metal-cpp SHA-256 mismatch: $GOT_SHA" >&2
+              exit 1
+            fi
+            unzip -q -o "$ZIP_PATH" -d "$METAL_CPP_ROOT"
+            rm -f "$ZIP_PATH"
           fi
-        else
-          ./presets/qwen4-gsq-iq3xxs-metal/setup.sh "${EXTRA_ARGS[@]}"
-          mkdir -p "$TARGET/bin"
+          CMAKE_BIN="$(command -v cmake || true)"
+          if [[ -z "$CMAKE_BIN" && -x "$TARGET/.venv/bin/cmake" ]]; then
+            CMAKE_BIN="$TARGET/.venv/bin/cmake"
+          fi
+          if [[ -z "$CMAKE_BIN" ]]; then
+            echo "ERROR: cmake not found. Install via 'brew install cmake' and re-run setup." >&2
+            exit 1
+          fi
+          "$CMAKE_BIN" -S "$TARGET/engine/metal" -B "$TARGET/build-q4-metal" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSTRATA_METAL_ENGINE=ON \
+            -DSTRATA_GEOMETRY=q4_lite \
+            -DSTRATA_OWN_CPU_QUANT=ON \
+            -DSTRATA_BUILD_TESTS=OFF \
+            -DMETAL_CPP_DIR="$METAL_CPP_DIR"
+          "$CMAKE_BIN" --build "$TARGET/build-q4-metal" --target strata strata-nemochonk strata-muse -j"$(sysctl -n hw.ncpu)"
+          mkdir -p "$TARGET/bin/metal/kernels" "$TARGET/bin/metal/engine-msl"
+          cp -p "$TARGET/build-q4-metal/strata" "$TARGET/bin/strata"
+          [[ -x "$TARGET/build-q4-metal/strata-nemochonk" ]] && cp -p "$TARGET/build-q4-metal/strata-nemochonk" "$TARGET/bin/strata-nemochonk"
+          [[ -x "$TARGET/build-q4-metal/strata-muse" ]] && cp -p "$TARGET/build-q4-metal/strata-muse" "$TARGET/bin/strata-muse"
+          cp -p "$TARGET/engine/metal/kernels/"*.metal "$TARGET/bin/metal/kernels/"
+          cp -p "$TARGET/engine/metal/src/engine/msl/"*.metal "$TARGET/bin/metal/engine-msl/"
+          cp -p "$TARGET/engine/include/strata/quant/strata-quant-common.h" "$TARGET/bin/metal/strata-quant-common.h"
+          chmod +x "$TARGET/bin/strata"
+          [[ -f "$TARGET/bin/strata-nemochonk" ]] && chmod +x "$TARGET/bin/strata-nemochonk"
+          [[ -f "$TARGET/bin/strata-muse" ]] && chmod +x "$TARGET/bin/strata-muse"
           SRC_TAG="$(git -C "$TARGET" describe --tags --exact-match HEAD 2>/dev/null || echo "${RELEASE_TAG:-}")"
           if [[ -n "$SRC_TAG" ]]; then
             printf '%s\\n' "$SRC_TAG" > "$TARGET/bin/.strata-release"
           fi
         fi
+
         echo ""
-        echo "Strata-Metal (${RELEASE_TAG:-source}) is ready! You can close this window and start Strata T1 from QwenSpark."
+        echo "=== Step 2: Choose Which Model(s) to Download / Set Up ==="
+        S_QWEN4="not installed"
+        [[ -f "$TARGET/models/qwen4-gsq-iq3xxs/configs/config-t1.json" ]] && S_QWEN4="installed"
+        S_VISION="not installed"
+        [[ -s "$TARGET/models/qwen4-gsq-iq3xxs/mmproj-F16.gguf" ]] && S_VISION="installed"
+        S_NEMO="not installed"
+        NEMO_DIR="$TARGET/models/nemochonk-nano-95b-ud-iq2xxs"
+        NEMO_FILE="$NEMO_DIR/$NEMO_FILE_NAME"
+        [[ -s "${NEMO_FILE}.experts" ]] && S_NEMO="installed"
+        S_MUSE="not installed"
+        MUSE_DIR="$TARGET/models/muse-glimmer-1.5-30b"
+        MUSE_FILE="$MUSE_DIR/$MUSE_FILE_NAME"
+        MUSE_DRAFT_FILE="$MUSE_DIR/$MUSE_DRAFT_NAME"
+        [[ -s "$MUSE_FILE" && -s "$MUSE_DRAFT_FILE" ]] && S_MUSE="installed"
+
+        echo "  1) Qwen4-35B-A3B (GSQ-RCO-IQ3_XXS + PLE-Q4 + DFlash-2, ~16 GB)  [$S_QWEN4]"
+        echo "  2) Qwen4 Vision mmproj (mmproj-F16.gguf, ~858 MB)                 [$S_VISION]"
+        echo "  3) NemoChonk-Nano-95B-A7B (UD-IQ2_XXS ~25 GB + STRX pack ~22 GB) [$S_NEMO]"
+        echo "  4) Muse-Glimmer-1.5-30B + DFlash-2 (UD-IQ3_M ~12 GB + ~1.8 GB)    [$S_MUSE]"
+        echo "  0) Engine binaries only (skip model downloads)"
+        echo ""
+
+        DL_QWEN4=0
+        DL_VISION=0
+        DL_NEMO=0
+        DL_MUSE=0
+        while true; do
+          read -r -p 'Enter choices separated by spaces or commas (e.g. "1 4", "3", "all", or "0"/Enter to skip): ' CHOICE_RAW
+          CHOICE_NORM="$(printf '%s' "$CHOICE_RAW" | tr '[:upper:],' '[:lower:] ')"
+          DL_QWEN4=0; DL_VISION=0; DL_NEMO=0; DL_MUSE=0
+          VALID=1
+          if [[ -z "${CHOICE_NORM// /}" ]]; then
+            break
+          fi
+          for tok in $CHOICE_NORM; do
+            case "$tok" in
+              0|none|skip)
+                DL_QWEN4=0; DL_VISION=0; DL_NEMO=0; DL_MUSE=0
+                ;;
+              all)
+                DL_QWEN4=1; DL_VISION=1; DL_NEMO=1; DL_MUSE=1
+                ;;
+              1) DL_QWEN4=1 ;;
+              2) DL_VISION=1 ;;
+              3) DL_NEMO=1 ;;
+              4) DL_MUSE=1 ;;
+              *)
+                echo "Invalid option: $tok"
+                VALID=0
+                break
+                ;;
+            esac
+          done
+          [[ "$VALID" -eq 1 ]] && break
+        done
+
+        echo ""
+        if [[ "$DL_QWEN4" -eq 0 && "$DL_VISION" -eq 0 && "$DL_NEMO" -eq 0 && "$DL_MUSE" -eq 0 ]]; then
+          echo "Skipping model downloads (existing models/ preserved)."
+        fi
+
+        if [[ "$DL_QWEN4" -eq 1 ]]; then
+          echo "=== Setting up Qwen4-35B-A3B ==="
+          EXTRA_ARGS=()
+          if [[ "$DL_VISION" -eq 0 ]]; then
+            EXTRA_ARGS+=(--no-vision)
+          elif [[ -n "$EXISTING_MMPROJ" && -f "$EXISTING_MMPROJ" ]]; then
+            EXTRA_ARGS+=(--existing-mmproj "$EXISTING_MMPROJ")
+          fi
+          if [[ -f "$EXISTING_GGUF" ]]; then
+            EXTRA_ARGS+=(--existing-gguf "$EXISTING_GGUF")
+          fi
+          if [[ "$DL_VISION" -eq 1 && -x "$TARGET/bin/strata-vision" ]]; then
+            BUILD_DIR="$TARGET/bin" VISION_BIN="$TARGET/bin/strata-vision" ./presets/qwen4-gsq-iq3xxs-metal/setup.sh --skip-build --skip-vision-build "${EXTRA_ARGS[@]}"
+          elif [[ "$DL_VISION" -eq 1 ]]; then
+            BUILD_DIR="$TARGET/bin" ./presets/qwen4-gsq-iq3xxs-metal/setup.sh --skip-build "${EXTRA_ARGS[@]}"
+          else
+            BUILD_DIR="$TARGET/bin" ./presets/qwen4-gsq-iq3xxs-metal/setup.sh --skip-build --skip-vision-build "${EXTRA_ARGS[@]}"
+          fi
+        elif [[ "$DL_VISION" -eq 1 ]]; then
+          echo "=== Setting up Qwen4 Vision mmproj (mmproj-F16.gguf) ==="
+          VISION_DATA_DIR="$TARGET/models/qwen4-gsq-iq3xxs"
+          MMPROJ_FILE="$VISION_DATA_DIR/mmproj-F16.gguf"
+          mkdir -p "$VISION_DATA_DIR"
+          if [[ -s "$MMPROJ_FILE" ]]; then
+            echo "Found existing mmproj: $MMPROJ_FILE"
+          elif [[ -n "$EXISTING_MMPROJ" && -s "$EXISTING_MMPROJ" ]]; then
+            echo "Linking existing local mmproj: $EXISTING_MMPROJ -> $MMPROJ_FILE"
+            ln -sf "$EXISTING_MMPROJ" "$MMPROJ_FILE"
+          else
+            echo "Downloading mmproj-F16.gguf (~858 MB) -> $MMPROJ_FILE"
+            curl -fL -C - --retry 5 --retry-delay 3 -o "$MMPROJ_FILE.part" "$MMPROJ_URL"
+            SIZE="$(stat -f%z "$MMPROJ_FILE.part" 2>/dev/null || echo 0)"
+            MAGIC="$(head -c 4 "$MMPROJ_FILE.part" 2>/dev/null || true)"
+            if (( SIZE < 100000000 )) || [[ "$MAGIC" != "GGUF" ]]; then
+              echo "ERROR: downloaded mmproj looks invalid (size=$SIZE, magic=$MAGIC)." >&2
+              exit 1
+            fi
+            mv "$MMPROJ_FILE.part" "$MMPROJ_FILE"
+          fi
+        fi
+
+        if [[ "$DL_NEMO" -eq 1 ]]; then
+          echo "=== Setting up NemoChonk-Nano-95B-A7B (UD-IQ2_XXS) ==="
+          mkdir -p "$NEMO_DIR"
+          if [[ -s "$NEMO_FILE" ]]; then
+            echo "Found existing GGUF: $NEMO_FILE"
+          else
+            echo "Downloading GGUF (~25 GB) -> $NEMO_FILE"
+            curl -fL -C - --retry 5 --retry-delay 3 -o "$NEMO_FILE.part" "$NEMO_URL"
+            SIZE="$(stat -f%z "$NEMO_FILE.part" 2>/dev/null || echo 0)"
+            MAGIC="$(head -c 4 "$NEMO_FILE.part" 2>/dev/null || true)"
+            if (( SIZE < 1000000000 )) || [[ "$MAGIC" != "GGUF" ]]; then
+              echo "ERROR: downloaded NemoChonk GGUF looks invalid (size=$SIZE, magic=$MAGIC)." >&2
+              exit 1
+            fi
+            mv "$NEMO_FILE.part" "$NEMO_FILE"
+          fi
+          if [[ -s "${NEMO_FILE}.experts" ]]; then
+            echo "Found existing STRX expert pack: ${NEMO_FILE}.experts"
+          elif [[ -x "$TARGET/bin/strata-nemochonk" ]]; then
+            echo "Packing contiguous STRX v1 experts (~22 GB)..."
+            "$TARGET/bin/strata-nemochonk" --model "$NEMO_FILE" --pack-experts "${NEMO_FILE}.experts"
+          else
+            echo "WARNING: $TARGET/bin/strata-nemochonk not found; skipping STRX pack." >&2
+          fi
+        fi
+
+        if [[ "$DL_MUSE" -eq 1 ]]; then
+          echo "=== Setting up Muse-Glimmer-1.5-30B + DFlash-2 ==="
+          mkdir -p "$MUSE_DIR"
+          if [[ -s "$MUSE_FILE" ]]; then
+            echo "Found existing Muse-Glimmer GGUF: $MUSE_FILE"
+          else
+            echo "Downloading Muse-Glimmer-1.5-30B UD-IQ3_M (~12 GB) -> $MUSE_FILE"
+            curl -fL -C - --retry 5 --retry-delay 3 -o "$MUSE_FILE.part" "$MUSE_URL"
+            SIZE="$(stat -f%z "$MUSE_FILE.part" 2>/dev/null || echo 0)"
+            MAGIC="$(head -c 4 "$MUSE_FILE.part" 2>/dev/null || true)"
+            if (( SIZE < 1000000000 )) || [[ "$MAGIC" != "GGUF" ]]; then
+              echo "ERROR: downloaded Muse-Glimmer GGUF looks invalid (size=$SIZE, magic=$MAGIC)." >&2
+              exit 1
+            fi
+            mv "$MUSE_FILE.part" "$MUSE_FILE"
+          fi
+          if [[ -s "$MUSE_DRAFT_FILE" ]]; then
+            echo "Found existing DFlash-2 draft GGUF: $MUSE_DRAFT_FILE"
+          else
+            echo "Downloading DFlash-2 draft GGUF (~1.8 GB) -> $MUSE_DRAFT_FILE"
+            curl -fL -C - --retry 5 --retry-delay 3 -o "$MUSE_DRAFT_FILE.part" "$MUSE_DRAFT_URL"
+            SIZE="$(stat -f%z "$MUSE_DRAFT_FILE.part" 2>/dev/null || echo 0)"
+            MAGIC="$(head -c 4 "$MUSE_DRAFT_FILE.part" 2>/dev/null || true)"
+            if (( SIZE < 500000000 )) || [[ "$MAGIC" != "GGUF" ]]; then
+              echo "ERROR: downloaded DFlash-2 draft GGUF looks invalid (size=$SIZE, magic=$MAGIC)." >&2
+              exit 1
+            fi
+            mv "$MUSE_DRAFT_FILE.part" "$MUSE_DRAFT_FILE"
+          fi
+        fi
+
+        echo ""
+        echo "Strata-Metal (${RELEASE_TAG:-source}) setup complete! Installed binaries in $TARGET/bin:"
+        ls -lh "$TARGET/bin" 2>/dev/null || true
+        echo "You can close this window and start your chosen model from QwenSpark."
         """
 
         do {
@@ -3109,6 +3931,85 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         }
     }
 
+    @objc private func installMuseModel() {
+        guard let strataDir = resolveStrataDir(),
+              resolveMuseBinary(in: strataDir) != nil else {
+            presentStartErrorAlert(
+                title: "strata-muse Not Found",
+                message: "Install or update Strata-Metal (v0.3.10-metal.1+) first via Tools & Setup \u{2192} Install / Update Strata-Metal\u{2026}",
+                offerInstall: true
+            )
+            return
+        }
+        let destDir = (strataDir as NSString).appendingPathComponent("models/muse-glimmer-1.5-30b")
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Download / Setup Muse-Glimmer-1.5-30B"
+        alert.informativeText = "Downloads Muse-Glimmer-1.5-30B (UD-IQ3_M, ~12 GB) and the DFlash-2 draft GGUF (~1.8 GB) from Hugging Face into:\n\(destDir)\n\nEnsure ~15 GB of free SSD space."
+        alert.addButton(withTitle: "Run Setup in Terminal")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let modelFile = (destDir as NSString).appendingPathComponent(Self.museModelFilename)
+        let draftFile = (destDir as NSString).appendingPathComponent(Self.museDraftFilename)
+        let escapedDir = destDir.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedModel = modelFile.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedDraft = draftFile.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedModelURL = Self.museModelURL.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedDraftURL = Self.museDraftURL.replacingOccurrences(of: "'", with: "'\\''")
+        let commandPath = "/tmp/qwenspark-install-muse.command"
+        let scriptContent = """
+        #!/usr/bin/env bash
+        set -euo pipefail
+        DEST_DIR='\(escapedDir)'
+        MODEL_FILE='\(escapedModel)'
+        DRAFT_FILE='\(escapedDraft)'
+        MODEL_URL='\(escapedModelURL)'
+        DRAFT_URL='\(escapedDraftURL)'
+        mkdir -p "$DEST_DIR"
+
+        echo "=== QwenSpark: Setting up Muse-Glimmer-1.5-30B + DFlash-2 ==="
+        if [[ -s "$MODEL_FILE" ]]; then
+          echo "Found existing Muse-Glimmer GGUF: $MODEL_FILE"
+        else
+          echo "Downloading Muse-Glimmer-1.5-30B UD-IQ3_M (~12 GB) -> $MODEL_FILE"
+          curl -fL -C - --retry 5 --retry-delay 3 -o "$MODEL_FILE.part" "$MODEL_URL"
+          SIZE="$(stat -f%z "$MODEL_FILE.part" 2>/dev/null || echo 0)"
+          MAGIC="$(head -c 4 "$MODEL_FILE.part" 2>/dev/null || true)"
+          if (( SIZE < 1000000000 )) || [[ "$MAGIC" != "GGUF" ]]; then
+            echo "ERROR: downloaded Muse-Glimmer GGUF looks invalid (size=$SIZE, magic=$MAGIC)." >&2
+            exit 1
+          fi
+          mv "$MODEL_FILE.part" "$MODEL_FILE"
+        fi
+
+        if [[ -s "$DRAFT_FILE" ]]; then
+          echo "Found existing DFlash-2 draft GGUF: $DRAFT_FILE"
+        else
+          echo "Downloading DFlash-2 draft GGUF (~1.8 GB) -> $DRAFT_FILE"
+          curl -fL -C - --retry 5 --retry-delay 3 -o "$DRAFT_FILE.part" "$DRAFT_URL"
+          SIZE="$(stat -f%z "$DRAFT_FILE.part" 2>/dev/null || echo 0)"
+          MAGIC="$(head -c 4 "$DRAFT_FILE.part" 2>/dev/null || true)"
+          if (( SIZE < 500000000 )) || [[ "$MAGIC" != "GGUF" ]]; then
+            echo "ERROR: downloaded DFlash-2 draft GGUF looks invalid (size=$SIZE, magic=$MAGIC)." >&2
+            exit 1
+          fi
+          mv "$DRAFT_FILE.part" "$DRAFT_FILE"
+        fi
+
+        echo ""
+        echo "Muse-Glimmer-1.5-30B is ready! You can close this window and start Muse 30B from QwenSpark."
+        """
+        do {
+            try scriptContent.write(toFile: commandPath, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: commandPath)
+            NSWorkspace.shared.open(URL(fileURLWithPath: commandPath))
+        } catch {
+            lastErrorMessage = "Failed to launch Muse-Glimmer setup: \(error.localizedDescription)"
+            updateUI()
+        }
+    }
+
     @objc private func openModelsFolder() {
         let dirPath: String
         let strataDir = resolveStrataDir()
@@ -3117,6 +4018,14 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                 dirPath = (modelPath as NSString).deletingLastPathComponent
             } else if let sDir = strataDir {
                 dirPath = (sDir as NSString).appendingPathComponent("models")
+            } else {
+                dirPath = (NSHomeDirectory() as NSString).appendingPathComponent(".local/share/local-llm/models")
+            }
+        } else if selectedEngine.isMuseGlimmer {
+            if let modelPath = resolveMuseModelPath(in: strataDir) {
+                dirPath = (modelPath as NSString).deletingLastPathComponent
+            } else if let sDir = strataDir {
+                dirPath = (sDir as NSString).appendingPathComponent("models/muse-glimmer-1.5-30b")
             } else {
                 dirPath = (NSHomeDirectory() as NSString).appendingPathComponent(".local/share/local-llm/models")
             }

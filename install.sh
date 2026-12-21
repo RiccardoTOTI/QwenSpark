@@ -15,7 +15,7 @@ pi harness, QwenSpark.app in /Applications, local provider registration,
 and calibrated auto-compaction.
 
 Options:
-  --mode <strata-t1|strata-t3|nemochonk>
+  --mode <strata-t1|strata-t3|nemochonk|muse-glimmer>
                             Default Strata-Metal mode (default: strata-t1)
   -y, --yes                 Auto-approve optional prerequisite installs (brew, node@22)
   --dry-run                 Show planned steps without modifying the system
@@ -62,8 +62,12 @@ case "$MODE_PRESET" in
     MODE_PRESET="nemochonk"
     DEFAULT_PI_MODEL="qwenspark/NemoChonk-Nano-95B-Metal"
     ;;
+  muse-glimmer|muse)
+    MODE_PRESET="muse-glimmer"
+    DEFAULT_PI_MODEL="qwenspark/Muse-Glimmer-1.5-30B-Metal:high"
+    ;;
   *)
-    echo "Invalid --mode value '$MODE_PRESET'. Use 'strata-t1', 'strata-t3', or 'nemochonk'." >&2
+    echo "Invalid --mode value '$MODE_PRESET'. Use 'strata-t1', 'strata-t3', 'nemochonk', or 'muse-glimmer'." >&2
     exit 2
     ;;
 esac
@@ -277,6 +281,15 @@ providers["qwenspark"] = {
             "contextWindow": 131072,
             "maxTokens": 32768,
         },
+        {
+            "id": "Muse-Glimmer-1.5-30B-Metal",
+            "name": "Muse-Glimmer-1.5-30B UD-IQ3_M + DFlash-2 (Strata-Metal 128K)",
+            "reasoning": True,
+            "input": ["text"],
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+            "contextWindow": 131072,
+            "maxTokens": 32768,
+        },
     ],
 }
 
@@ -324,6 +337,9 @@ fi
 if [[ "$MODE_PRESET" == "nemochonk" ]]; then
   SUMMARY_CTX="128K"
   START_LABEL="Start NemoChonk 95B (128K)"
+elif [[ "$MODE_PRESET" == "muse-glimmer" ]]; then
+  SUMMARY_CTX="128K"
+  START_LABEL="Start Muse 30B (128K)"
 else
   SUMMARY_CTX="512K"
   START_LABEL="Start Strata T1 (512K)"
@@ -338,7 +354,7 @@ Done! Summary:
   - Compaction:      $SETTINGS_FILE (reserveTokens=${RESERVE_TOKENS}, keepRecentTokens=${KEEP_RECENT_TOKENS})
 
 Next steps:
-  1. Click "○ Qwen4" (or "○ NemoChonk") in your macOS menu bar -> Tools & Setup -> Install / Update Strata-Metal...
+  1. Click "○ Qwen4" (or "○ NemoChonk" / "○ Muse 30B") in your macOS menu bar -> Tools & Setup -> Install / Update Strata-Metal...
   2. Click "${START_LABEL}" in your macOS menu bar
   3. Run pi in any project folder:
        pi --no-extensions --no-mcp --no-skills --model ${DEFAULT_PI_MODEL}
