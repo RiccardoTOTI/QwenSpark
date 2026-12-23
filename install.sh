@@ -283,7 +283,7 @@ providers["qwenspark"] = {
         },
         {
             "id": "Muse-Glimmer-1.5-30B-Metal",
-            "name": "Muse-Glimmer-1.5-30B UD-IQ3_M + DFlash-2 (Strata-Metal 128K)",
+            "name": "Muse-Glimmer-1.5-30B GSQ-RCO-IQ3_S + DFlash-2 (Strata-Metal 128K)",
             "reasoning": True,
             "input": ["text"],
             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},

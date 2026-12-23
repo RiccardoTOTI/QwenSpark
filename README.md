@@ -22,7 +22,7 @@
 <p align="center">
   <a href="#at-a-glance"><img alt="Qwen4 35B 135-163 tok/s" src="https://img.shields.io/badge/Qwen4_35B-135--163_tok%2Fs-10B981" /></a>
   <a href="#at-a-glance"><img alt="NemoChonk 95B 285 prefill 23 decode" src="https://img.shields.io/badge/NemoChonk_95B-285_prefill_%C2%B7_23_decode-7C3AED" /></a>
-  <a href="#at-a-glance"><img alt="Muse-Glimmer 30B 36.5 tok/s DFlash-2" src="https://img.shields.io/badge/Muse--Glimmer_30B-36.5_tok%2Fs_%C2%B7_DFlash--2-F59E0B" /></a>
+  <a href="#at-a-glance"><img alt="Muse-Glimmer 30B 43.1 tok/s DFlash-2" src="https://img.shields.io/badge/Muse--Glimmer_30B-43.1_tok%2Fs_%C2%B7_DFlash--2-F59E0B" /></a>
   <a href="#at-a-glance"><img alt="Context 512K / 128K" src="https://img.shields.io/badge/context-512K_%2F_128K-0EA5E9" /></a>
   <a href="#technical-details--benchmarks"><img alt="Vision mmproj Elastic" src="https://img.shields.io/badge/vision-mmproj_%C2%B7_Elastic-EC4899" /></a>
   <a href="https://github.com/RiccardoTOTI/strata-metal"><img alt="Engine Strata-Metal" src="https://img.shields.io/badge/engine-Strata--Metal-14B8A6" /></a>
@@ -46,7 +46,7 @@ Zero-dependency macOS menu bar app for running **`Qwen4-35B-A3B`**, **`NemoChonk
 | **`Qwen4-35B · Strata T=1`** *(Default)* | **`135–163 tok/s`** *(DFlash 2, `0` cuts)* | **`512K`** *(MFlashKV)* | `~16.9 GB` *(or `~12.5 GB` Balanced)* | Daily coding, max speed, lossless decode |
 | **`Qwen4-35B · Strata Looped T=3`** | **`~92+ tok/s`** *(DFlash 2)* | **`512K`** *(MFlashKV)* | `~7.5 GB` | Tight RAM headroom, `-22%` `<think>` tokens |
 | **`NemoChonk-Nano-95B`** *(SSD Stream)* | **`27.3 tok/s`** *(0K)* · **`22–23 tok/s`** *(128K)* · **`284.8 tok/s`** *(128K prefill)* | **`128K`** *(DSA)* | `~10.2 GB` | 95B MoE on 24 GB via contiguous `STRX` SSD streaming |
-| **`Muse-Glimmer-1.5-30B`** *(DFlash-2)* | **`36.5 tok/s`** *(0K, `--spec 7`)* · **`25.1 tok/s`** *(4K)* · **`20.2 tok/s`** *(32K)* | **`128K`** *(Hybrid SWA)* | `~1.7 GB` dirty + `~13.8 GB` mmap | Dense hybrid 30B + DFlash-2 on 24 GB |
+| **`Muse-Glimmer-1.5-30B`** *(DFlash-2)* | **`43.1 tok/s`** *(0K, `--spec 7`)* · **`26.0 tok/s`** *(4K)* · **`20.2 tok/s`** *(32K)* | **`128K`** *(Hybrid SWA)* | `~1.7 GB` dirty + `~14.3 GB` mmap | Dense hybrid 30B (`GSQ-RCO-IQ3_S`) + DFlash-2 on 24 GB |
 
 ---
 
@@ -96,7 +96,7 @@ Located in [`macos_menubar/`](./macos_menubar):
 - **Mode Switcher:** switch between **`Qwen4-35B · Strata T=1`** *(default)*, **`Qwen4-35B · Strata Looped T=3`**, **`NemoChonk-Nano-95B`**, and **`Muse-Glimmer-1.5-30B`** — restarts a running server automatically on the same port.
 - **`Strata-Metal Options` (Qwen4):** toggle **Metal 4 Boost** (`Zero-Cut`, `MFlashKV` hot-pool zero-cut, `simdgroup_matrix` HC & Dense GEMV, `2×1` Q6_K LM-head MMA, fused shared-expert SwiGLU, FP16 routed IQ MoE, dynamic `XPREP_MASK`, flat dispatch, and `MTLBinaryArchive` pipeline cache — 100% lossless, enabled by default), switch `T=1` expert arena between **`Resident Zero-Cut (12.7 GB)`** and **`Balanced (9.5 GB)`**, and enable **Elastic Vision (`mmproj-F16.gguf`)** on **`Metal GPU`** (`~0.45s/img`, automatic CPU fallback) or **`CPU`** (`0 Metal VRAM`) — both load on demand and auto-unload after 120s idle (`0 GB` idle RAM), with a built-in one-click **`Install / Download Vision (mmproj)`** installer.
 - **`NemoChonk Options` (95B):** contextual submenu with **`32K / 64K / 128K`** context selector, **`11.0 GB / 8.0 GB / Auto`** SSD-streaming arena, opt-in lossless **`--spec 6`** suffix speculative decoding for copy/edit/JSON tasks, **`Select NemoChonk GGUF Model…`**, **`Pack STRX Experts (.experts)…`**, and one-click **`Download / Setup NemoChonk-Nano-95B…`** (`UD-IQ2_XXS`). Automatically loads and persists `nc_profile.bin` alongside the model for fast cold starts.
-- **`Muse-Glimmer Options` (30B):** contextual submenu with **`32K / 64K / 128K`** context selector, **`Q4_1 / FP16`** Global KV cache, **`DFlash-2 (n_max=7 / n_max=6 / Off)`** speculative decoding, default reasoning effort (**`low / medium / high / xhigh`**), **`Select Muse-Glimmer GGUF Model…`**, **`Select DFlash-2 Draft GGUF…`**, and one-click **`Download / Setup Muse-Glimmer-1.5-30B…`** (`UD-IQ3_M` ~12 GB + `DFlash-2` ~1.8 GB from Hugging Face). Uses Meta's recommended sampling defaults (`temp=1.0`, `top_p=0.95`, `top_k=64`).
+- **`Muse-Glimmer Options` (30B):** contextual submenu with **`32K / 64K / 128K`** context selector, **`Q4_1 / FP16`** Global KV cache, **`DFlash-2 (n_max=7 / n_max=6 / Off)`** speculative decoding, default reasoning effort (**`low / medium / high / xhigh`**), **`Select Muse-Glimmer GGUF Model…`**, **`Select DFlash-2 Draft GGUF…`**, and one-click **`Download / Setup Muse-Glimmer-1.5-30B…`** (`ISTA-DASLab GSQ-RCO-IQ3_S` ~13.4 GB + `dflash-Q4_K` ~1.9 GB from Hugging Face). Uses Meta's recommended sampling defaults (`temp=1.0`, `top_p=0.95`, `top_k=64`).
 - **Live JSON Metrics:** parses **Strata-Metal JSON `/metrics`** for live prompt/generation throughput and KV context usage (preserving the last non-zero avg tok/s between turns).
 - **Port & Lifecycle:** configurable port (default `8080`), clean process-tree shutdown (`SIGTERM` to child Metal binary), crash auto-restart with backoff, **Open Server Log**, **Install / Update Strata-Metal…** (installs all engine binaries and interactively asks which model(s) to download, or `0` for engine-only), **Check for Engine Updates**, **Open Models Folder**, and **Start at Login**.
 
@@ -158,7 +158,7 @@ Builds `QwenSpark.app` from source and auto-configures the `pi` harness (`Homebr
         },
         {
           "id": "Muse-Glimmer-1.5-30B-Metal",
-          "name": "Muse-Glimmer-1.5-30B UD-IQ3_M + DFlash-2 (Strata-Metal 128K)",
+          "name": "Muse-Glimmer-1.5-30B GSQ-RCO-IQ3_S + DFlash-2 (Strata-Metal 128K)",
           "reasoning": true,
           "input": ["text"],
           "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
@@ -223,17 +223,14 @@ Measured on **Apple M4 Pro 24 GB (`273 GB/s`, macOS 27.2.1)** with `strata-nemoc
 
 > Opt-in **`--spec 6`** (`EXACT GREEDY MATCH: True`): `26.7 → 31.9 tok/s` (`+19.5%`, `74.2%` acc) on repetitive JSON/edit prompts.
 
-### `Muse-Glimmer-1.5-30B` (`UD-IQ3_M + DFlash-2`, `context=131072`, vs `llama.cpp`)
+### `Muse-Glimmer-1.5-30B` (`GSQ-RCO-IQ3_S + DFlash-2`, `context=131072`, vs `llama.cpp`)
 
-Measured on **Apple M4 Pro 24 GB (`273 GB/s`, macOS 27.2.1)** with `strata-muse` (`--kv-type q4_1`, Meta sampling defaults `temp=1.0, top_p=0.95, top_k=64`, `effort=high`):
+Same-day measurements on **Apple M4 Pro 24 GB (`273 GB/s`)** with `strata-muse` (`--kv-type q4_1 --spec 7`) vs `llama.cpp` b13368 (`temp=1.0, top_p=0.95, top_k=64, effort=low`):
 
-| Metric | `llama.cpp` (`223a76a`) | `strata-muse --spec 6` | **`strata-muse --spec 7`** *(default)* | vs `llama.cpp` |
-|:---|---:|---:|---:|---:|
-| **0K Decode Mean** (`3/3` `exec()`) | `30.2 tok/s` (`n_max=6`) | `34.4 tok/s` | **`36.5 tok/s`** (`36.6 / 38.2 / 34.8`) | **`+20.9%`** |
-| **4K Prefill / Decode** (`3/3` NIAH) | `120.9` / `21.1 tok/s` | `120.7–122.8` / **`25.1 tok/s`** | — | **`+19.0%` dec** |
-| **4K Turn 2 Cached / TTFT** | `3,523` / `2.34 s` | **`3,510` / `2.58 s`** *(low: `PASS` `2.03 s`)* | — | **100% cache hit** |
-| **32K Prefill / Decode** (`3/3` NIAH) | `241.1 s` / `15.1 tok/s` | `243.3 s` (`111.0`) / **`20.2 tok/s`** | — | **`+33.8%` dec** |
-| **32K Turn 2 Cached / TTFT** | `26,987` / `2.66 s` | **`26,974` / `3.10 s`** | — | **100% cache hit** |
+| Engine + Quant + Draft | `0K` Pass | `0K` Mean Decode | Prose IT (`acc`) | `4K` Prefill | `4K` T1 Decode (`acc`) | `4K` T2 Warm TTFT |
+|:---|:---:|---:|---:|---:|---:|---:|
+| **`strata-muse` · ISTA `GSQ-RCO-IQ3_S` + ISTA `dflash-Q4_K`** | **3/3** | **`43.1 tok/s`** (`67.6%`) | `14.7 tok/s` (`14.3%`) | **`119.1 tok/s`** | `26.0 tok/s` (`50.2%`) | **`1.23 s`** (`hit=True`) |
+| `llama.cpp` b13368 · ISTA `GSQ-RCO-IQ3_S` + ISTA `dflash-Q4_K` | **3/3** | `41.0 tok/s` (`61.1%`) | **`17.2 tok/s`** (`17.6%`) | `117.0 tok/s` | `35.5 tok/s` (`62.9%`) | `1.78 s` |
 
 > Live `pi` harness verified with default `--spec 7`: Q&A (`--thinking high`, `391`), `read` tool call with numeric `offset=1, limit=20` (`44.5 tok/s` T1, `37.8 tok/s` T2, `1,248/1,248` cache hit), parallel `bash`+`read` in `--mode json` (`41.0 tok/s`, `isError=False`, `1,548/1,548` cache hit). 64-token greedy parity: **64/64 exact**, **`37.9 tok/s`**, warm startup **`141–172 ms`**.
 

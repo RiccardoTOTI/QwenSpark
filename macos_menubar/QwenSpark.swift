@@ -318,7 +318,7 @@ enum EngineBackend: String, CaseIterable {
         case .strataT1: return "Qwen4-35B \u{B7} Strata T=1 (135+ tok/s \u{B7} 512K \u{B7} Default)"
         case .strataT3: return "Qwen4-35B \u{B7} Strata Looped T=3 (92+ tok/s \u{B7} 7.5 GB \u{B7} 512K)"
         case .nemochonk: return "NemoChonk-Nano-95B (27 tok/s \u{B7} 128K \u{B7} SSD Stream)"
-        case .museGlimmer: return "Muse-Glimmer-1.5-30B (36.5 tok/s \u{B7} 128K \u{B7} DFlash-2)"
+        case .museGlimmer: return "Muse-Glimmer-1.5-30B (43.1 tok/s \u{B7} 128K \u{B7} DFlash-2)"
         }
     }
 
@@ -449,7 +449,7 @@ enum MuseSpecMode: Int, CaseIterable {
 
     var label: String {
         switch self {
-        case .spec7: return "DFlash-2 n_max=7 (36.5 tok/s \u{B7} Default)"
+        case .spec7: return "DFlash-2 n_max=7 (43.1 tok/s \u{B7} Default)"
         case .spec6: return "DFlash-2 n_max=6 (34.4 tok/s)"
         case .off: return "Off (No Speculative Decoding)"
         }
@@ -564,10 +564,10 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private static let legacyIQ3XXSFilename = "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
     private static let nemoModelFilename = "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
     private static let nemoModelURL = "https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/main/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
-    private static let museModelFilename = "Muse-Glimmer-1.5-30B-UD-IQ3_M.gguf"
-    private static let museDraftFilename = "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
-    private static let museModelURL = "https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/main/Muse-Glimmer-1.5-30B-UD-IQ3_M.gguf"
-    private static let museDraftURL = "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/resolve/main/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+    private static let museModelFilename = "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S.gguf"
+    private static let museDraftFilename = "dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf"
+    private static let museModelURL = "https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF/resolve/main/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S.gguf"
+    private static let museDraftURL = "https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF/resolve/main/dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf"
 
     private let defaultsEngineKey = "QwenSpark.selectedEngine"
     private let defaultsStrataBoostKey = "QwenSpark.enableMetal4Boost"
@@ -931,6 +931,15 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                 }
             }
         }
+        if let preferred = found.first(where: { $0.lowercased().contains("gsq-rco-iq3_s") }) {
+            return preferred
+        }
+        if let preferred = found.first(where: { $0.lowercased().contains("gsq-rco-iq3_xxs") }) {
+            return preferred
+        }
+        if let preferred = found.first(where: { $0.lowercased().contains("gsq-rco") }) {
+            return preferred
+        }
         if let preferred = found.first(where: { $0.lowercased().contains("ud-iq3_m") }) {
             return preferred
         }
@@ -966,6 +975,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         }
         scanRoots.append((NSHomeDirectory() as NSString).appendingPathComponent(".local/share/local-llm/models"))
 
+        var foundDrafts: [String] = []
         for root in scanRoots {
             guard let topEntries = try? fm.contentsOfDirectory(atPath: root) else { continue }
             for entry in topEntries.sorted() {
@@ -973,7 +983,8 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                 let lower = entry.lowercased()
                 if lower.hasSuffix(".gguf"), !lower.hasSuffix(".part"),
                    lower.contains("dflash"), lower.contains("muse"), isNonEmptyFile(full) {
-                    return full
+                    foundDrafts.append(full)
+                    continue
                 }
                 var isDir: ObjCBool = false
                 if lower.contains("muse"), fm.fileExists(atPath: full, isDirectory: &isDir), isDir.boolValue,
@@ -984,14 +995,17 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                            subLower.contains("dflash"), subLower.contains("muse") {
                             let subFull = (full as NSString).appendingPathComponent(sub)
                             if isNonEmptyFile(subFull) {
-                                return subFull
+                                foundDrafts.append(subFull)
                             }
                         }
                     }
                 }
             }
         }
-        return nil
+        if let preferred = foundDrafts.first(where: { $0.lowercased().hasSuffix("30b-q4_k.gguf") }) {
+            return preferred
+        }
+        return foundDrafts.first
     }
 
     private func resolveStrataDir() -> String? {
@@ -3521,7 +3535,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         echo "  1) Qwen4-35B-A3B (GSQ-RCO-IQ3_XXS + PLE-Q4 + DFlash-2, ~16 GB)  [$S_QWEN4]"
         echo "  2) Qwen4 Vision mmproj (mmproj-F16.gguf, ~858 MB)                 [$S_VISION]"
         echo "  3) NemoChonk-Nano-95B-A7B (UD-IQ2_XXS ~25 GB + STRX pack ~22 GB) [$S_NEMO]"
-        echo "  4) Muse-Glimmer-1.5-30B + DFlash-2 (UD-IQ3_M ~12 GB + ~1.8 GB)    [$S_MUSE]"
+        echo "  4) Muse-Glimmer-1.5-30B + DFlash-2 (GSQ-RCO-IQ3_S ~13.4 GB + ~1.9 GB) [$S_MUSE]"
         echo "  0) Engine binaries only (skip model downloads)"
         echo ""
 
@@ -3637,7 +3651,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
           if [[ -s "$MUSE_FILE" ]]; then
             echo "Found existing Muse-Glimmer GGUF: $MUSE_FILE"
           else
-            echo "Downloading Muse-Glimmer-1.5-30B UD-IQ3_M (~12 GB) -> $MUSE_FILE"
+            echo "Downloading Muse-Glimmer-1.5-30B GSQ-RCO-IQ3_S (~13.4 GB) -> $MUSE_FILE"
             curl -fL -C - --retry 5 --retry-delay 3 -o "$MUSE_FILE.part" "$MUSE_URL"
             SIZE="$(stat -f%z "$MUSE_FILE.part" 2>/dev/null || echo 0)"
             MAGIC="$(head -c 4 "$MUSE_FILE.part" 2>/dev/null || true)"
@@ -3650,7 +3664,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
           if [[ -s "$MUSE_DRAFT_FILE" ]]; then
             echo "Found existing DFlash-2 draft GGUF: $MUSE_DRAFT_FILE"
           else
-            echo "Downloading DFlash-2 draft GGUF (~1.8 GB) -> $MUSE_DRAFT_FILE"
+            echo "Downloading DFlash-2 draft GGUF (~1.9 GB) -> $MUSE_DRAFT_FILE"
             curl -fL -C - --retry 5 --retry-delay 3 -o "$MUSE_DRAFT_FILE.part" "$MUSE_DRAFT_URL"
             SIZE="$(stat -f%z "$MUSE_DRAFT_FILE.part" 2>/dev/null || echo 0)"
             MAGIC="$(head -c 4 "$MUSE_DRAFT_FILE.part" 2>/dev/null || true)"
@@ -3945,7 +3959,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Download / Setup Muse-Glimmer-1.5-30B"
-        alert.informativeText = "Downloads Muse-Glimmer-1.5-30B (UD-IQ3_M, ~12 GB) and the DFlash-2 draft GGUF (~1.8 GB) from Hugging Face into:\n\(destDir)\n\nEnsure ~15 GB of free SSD space."
+        alert.informativeText = "Downloads Muse-Glimmer-1.5-30B (ISTA-DASLab GSQ-RCO-IQ3_S, ~13.4 GB) and the DFlash-2 draft GGUF (~1.9 GB) from Hugging Face into:\n\(destDir)\n\nEnsure ~16 GB of free SSD space."
         alert.addButton(withTitle: "Run Setup in Terminal")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -3972,7 +3986,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         if [[ -s "$MODEL_FILE" ]]; then
           echo "Found existing Muse-Glimmer GGUF: $MODEL_FILE"
         else
-          echo "Downloading Muse-Glimmer-1.5-30B UD-IQ3_M (~12 GB) -> $MODEL_FILE"
+          echo "Downloading Muse-Glimmer-1.5-30B GSQ-RCO-IQ3_S (~13.4 GB) -> $MODEL_FILE"
           curl -fL -C - --retry 5 --retry-delay 3 -o "$MODEL_FILE.part" "$MODEL_URL"
           SIZE="$(stat -f%z "$MODEL_FILE.part" 2>/dev/null || echo 0)"
           MAGIC="$(head -c 4 "$MODEL_FILE.part" 2>/dev/null || true)"
@@ -3986,7 +4000,7 @@ final class QwenSparkAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         if [[ -s "$DRAFT_FILE" ]]; then
           echo "Found existing DFlash-2 draft GGUF: $DRAFT_FILE"
         else
-          echo "Downloading DFlash-2 draft GGUF (~1.8 GB) -> $DRAFT_FILE"
+          echo "Downloading DFlash-2 draft GGUF (~1.9 GB) -> $DRAFT_FILE"
           curl -fL -C - --retry 5 --retry-delay 3 -o "$DRAFT_FILE.part" "$DRAFT_URL"
           SIZE="$(stat -f%z "$DRAFT_FILE.part" 2>/dev/null || echo 0)"
           MAGIC="$(head -c 4 "$DRAFT_FILE.part" 2>/dev/null || true)"
